@@ -775,8 +775,9 @@ fn main() {
         }
         if let Err(e) = save_credentials(user, &pw) {
             eprintln!("Warning: could not save credentials: {}", e);
+        } else {
+            eprintln!("Logged in. Credentials saved to {}", cookie_path().display());
         }
-        eprintln!("Logged in. Credentials saved to {}", cookie_path().display());
         return;
     }
 
@@ -841,10 +842,14 @@ fn main() {
             eprintln!("supervise: starting daemon (interval={}s)", interval);
             loop {
                 let mut client = SodolaClient::new(&url);
-                if let Err(e) = client.login(&user, &pass) {
-                    eprintln!("supervise: login failed (will retry): {}", e);
-                } else {
-                    run_fn(&mut client);
+                match client.login(&user, &pass) {
+                    Ok(()) => { run_fn(&mut client); }
+                    Err(sodola_switch_monitor::SodolaError::BadCredentials) => {
+                        eprintln!("supervise: login rejected (bad credentials?)");
+                    }
+                    Err(e) => {
+                        eprintln!("supervise: login failed (will retry): {}", e);
+                    }
                 }
                 std::thread::sleep(std::time::Duration::from_secs(interval));
             }

@@ -44,7 +44,8 @@ impl SodolaClient {
     }
 
     /// Log in with username and password.
-    /// Computes the MD5 token and POSTs to `/login.cgi` to establish the session.
+    /// Computes the MD5 token, POSTs to `/login.cgi`, and verifies the session
+    /// with a follow-up GET to `/info.cgi`.
     pub fn login(&mut self, username: &str, password: &str) -> Result<(), SodolaError> {
         let token = Self::auth_token(username, password);
         let url = format!("{}/login.cgi", self.base_url);
@@ -63,13 +64,25 @@ impl SodolaClient {
 
         let body = resp.into_string().map_err(|e| SodolaError::Http(e.to_string()))?;
 
-        if body.contains("location.replace(\"/login.cgi\")") {
-            return Err(SodolaError::Http(
-                "login rejected — check username/password".to_string(),
-            ));
+        Self::check_login_response(&body)?;
+
+        self.auth_cookie = Some(token.clone());
+
+        // Verify: a GET to /info.cgi with the token must not redirect to login.
+        // This catches any other form of rejected session the POST check missed.
+        let verify_url = format!("{}/info.cgi", self.base_url);
+        let verify_resp = self
+            .agent
+            .get(&verify_url)
+            .set("Cookie", &format!("admin={}", token))
+            .call()
+            .map_err(|e| SodolaError::Http(e.to_string()))?;
+        let verify_body = verify_resp.into_string().map_err(|e| SodolaError::Http(e.to_string()))?;
+        if verify_body.contains("location.replace(\"/login.cgi\")") {
+            self.auth_cookie = None;
+            return Err(SodolaError::BadCredentials);
         }
 
-        self.auth_cookie = Some(token);
         Ok(())
     }
 
@@ -102,6 +115,19 @@ impl SodolaClient {
     fn check_auth_redirect(body: &str) -> Result<(), SodolaError> {
         if body.contains("location.replace(\"/login.cgi\")") {
             return Err(SodolaError::SessionExpired);
+        }
+        Ok(())
+    }
+
+    /// Check whether a login.cgi response indicates bad credentials.
+    /// Both V1.9 and V0.6 return `location.replace("/")` on wrong password,
+    /// and `location.replace("/login.cgi")` for expired/missing sessions.
+    pub fn check_login_response(body: &str) -> Result<(), SodolaError> {
+        if body.contains("location.replace(\"/\")") {
+            return Err(SodolaError::BadCredentials);
+        }
+        if body.contains("location.replace(\"/login.cgi\")") {
+            return Err(SodolaError::BadCredentials);
         }
         Ok(())
     }
@@ -554,13 +580,14 @@ fn strip_tags(s: &str) -> String {
 }
 
 #[derive(Debug)]
-pub enum SodolaError { NotAuthenticated, SessionExpired, Http(String), Parse(String), Io(io::Error) }
+pub enum SodolaError { NotAuthenticated, SessionExpired, BadCredentials, Http(String), Parse(String), Io(io::Error) }
 
 impl fmt::Display for SodolaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAuthenticated => write!(f, "not authenticated — run `sodola-switch-monitor login` first"),
             Self::SessionExpired => write!(f, "session expired or invalid — run `sodola-switch-monitor login` to re-authenticate"),
+            Self::BadCredentials => write!(f, "login rejected — check username/password"),
             Self::Http(msg) => write!(f, "HTTP error: {}", msg),
             Self::Parse(msg) => write!(f, "parse error: {}", msg),
             Self::Io(e) => write!(f, "IO error: {}", e),
@@ -784,5 +811,101 @@ mod tests {
         assert!(macs_match("1c2a.a31a.4742", "1C:2A:A3:1A:47:42"));
         assert!(!macs_match("1C:2A:A3:1A:47:42", "1C:2A:A3:1A:47:06"));
         assert!(!macs_match("", "1C:2A:A3:1A:47:42"));
+    }
+
+    #[test]
+    fn test_check_login_response_bad_credentials_v19() {
+        // Captured from V1.9 switch (192.168.2.3) with wrong password
+        let body = r#"<html>
+
+<head>
+<title>SL-SWTGW218AS</title>
+</head>
+
+<body>
+<script type="text/javascript">
+window.top.location.replace("/");
+</script>
+</body>
+</html>
+"#;
+        let result = SodolaClient::check_login_response(body);
+        assert!(matches!(result, Err(SodolaError::BadCredentials)));
+    }
+
+    #[test]
+    fn test_check_login_response_bad_credentials_v06() {
+        // Captured from V0.6 switch (192.168.2.4) with wrong password —
+        // identical to V1.9 response
+        let body = r#"<html>
+
+<head>
+<title>SL-SWTGW218AS</title>
+</head>
+
+<body>
+<script type="text/javascript">
+window.top.location.replace("/");
+</script>
+</body>
+</html>
+"#;
+        let result = SodolaClient::check_login_response(body);
+        assert!(matches!(result, Err(SodolaError::BadCredentials)));
+    }
+
+    #[test]
+    fn test_check_login_response_session_redirect() {
+        // The login-page redirect also counts as bad credentials when
+        // it appears in a login.cgi response
+        let body = r#"<html>
+<head><title>SL-SWTGW218AS</title></head>
+<body>
+<script type="text/javascript">
+window.top.location.replace("/login.cgi");
+</script>
+</body>
+</html>"#;
+        let result = SodolaClient::check_login_response(body);
+        assert!(matches!(result, Err(SodolaError::BadCredentials)));
+    }
+
+    #[test]
+    fn test_check_login_response_success() {
+        // A successful login returns different content (the main page frame).
+        // We don't have a live capture of this, but it must NOT contain
+        // either redirect pattern.
+        let body = r#"<html>
+<head><title>SL-SWTGW218AS</title></head>
+<frameset rows="80,*" border="0">
+<frame src="/top.cgi" name="topFrame" scrolling="no">
+<frameset cols="180,*" border="0">
+<frame src="/menu.cgi" name="menuFrame">
+<frame src="/info.cgi" name="mainFrame">
+</frameset>
+</frameset>
+</html>"#;
+        let result = SodolaClient::check_login_response(body);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_check_auth_redirect_on_unauthed_info() {
+        // Captured from both V1.9 and V0.6: info.cgi with invalid token
+        let body = r#"<html>
+
+<head>
+<title>SL-SWTGW218AS</title>
+</head>
+
+<body>
+<script type="text/javascript">
+window.top.location.replace("/login.cgi");
+</script>
+</body>
+</html>
+"#;
+        let result = SodolaClient::check_auth_redirect(body);
+        assert!(matches!(result, Err(SodolaError::SessionExpired)));
     }
 }
