@@ -40,5 +40,15 @@ echo ""
 echo "Done. The 'sodola' user and the management address are left in place."
 echo "To remove them by hand:"
 echo "  sudo userdel sodola"
-echo "  sudo nmcli connection modify \"CONN_NAME\" -ipv4.addresses 192.168.2.2/24"
-echo "  sudo nmcli device reapply end0"
+if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "end0-vlan1-mgmt"; then
+    echo ""
+    echo "Management address is on end0.1 (NM connection end0-vlan1-mgmt, segmented setup)."
+    echo "The VLAN connection is NOT removed by this script."
+    echo "To remove it and move the address back to end0:"
+    echo "  sudo nmcli connection delete end0-vlan1-mgmt"
+    echo "  sudo nmcli connection modify \"Wired connection 1\" +ipv4.addresses 192.168.2.2/24"
+    echo "  sudo nmcli device reapply end0"
+else
+    echo "  sudo nmcli connection modify \"Wired connection 1\" -ipv4.addresses 192.168.2.2/24"
+    echo "  sudo nmcli device reapply end0"
+fi

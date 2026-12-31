@@ -168,30 +168,74 @@ step "Reloading systemd"
 systemctl daemon-reload
 
 # --- Management address ------------------------------------------------------
-step "Ensuring management address $MGMT_ADDR on $IFACE"
-
-CURRENT_ADDRS="$(nmcli -t -f ipv4.addresses connection show "$CONN" 2>/dev/null)"
+VLAN_CONN=end0-vlan1-mgmt
+VLAN_IFACE=end0.1
 MGMT_IP="${MGMT_ADDR%/*}"
 
-if [[ "$CURRENT_ADDRS" != *"$MGMT_ADDR"* ]]; then
-    echo "    Adding $MGMT_ADDR to connection '$CONN'"
-    nmcli connection modify "$CONN" +ipv4.addresses "$MGMT_ADDR"
+# Detect segmented baselines (PVID 10 in any HCL)
+SEGMENTED_BASELINES=false
+for inst in "${INSTANCES[@]}"; do
+    if grep -q 'pvid.*=.*10' "$BASELINES_DIR/${inst}.hcl" 2>/dev/null; then
+        SEGMENTED_BASELINES=true
+        break
+    fi
+done
+
+VLAN_CONN_EXISTS=false
+if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "$VLAN_CONN"; then
+    VLAN_CONN_EXISTS=true
+fi
+
+# Cross-check baselines vs VLAN connection
+if [[ $SEGMENTED_BASELINES == true && $VLAN_CONN_EXISTS == false ]]; then
+    echo "WARNING: segmented baselines but NM connection '$VLAN_CONN' does not exist" >&2
+    echo "    Run the cutover first: sudo bash $SCRIPT_DIR/cutover-mgmt-vlan.sh" >&2
+fi
+if [[ $SEGMENTED_BASELINES == false && $VLAN_CONN_EXISTS == true ]]; then
+    echo "WARNING: factory baselines but NM connection '$VLAN_CONN' exists (segmented setup)" >&2
+    echo "    Consider: sudo bash $SCRIPT_DIR/install.sh --baselines $SCRIPT_DIR/segmented" >&2
+fi
+
+if [[ $VLAN_CONN_EXISTS == true ]]; then
+    step "Ensuring management address $MGMT_ADDR on $VLAN_IFACE (segmented)"
+    if ! nmcli -t -f GENERAL.STATE connection show "$VLAN_CONN" 2>/dev/null | grep -q activated; then
+        echo "    Bringing up $VLAN_CONN"
+        nmcli connection up "$VLAN_CONN" 2>/dev/null || true
+        sleep 1
+    fi
+    if ! ip -4 addr show dev "$VLAN_IFACE" 2>/dev/null | grep -q "$MGMT_IP"; then
+        echo "FAILED: $MGMT_IP not on $VLAN_IFACE after bringing up $VLAN_CONN" >&2
+        exit 1
+    fi
+    echo "    $MGMT_IP confirmed on $VLAN_IFACE"
+    # Remove stale address from end0 if still there
+    END0_ADDRS="$(nmcli -t -f ipv4.addresses connection show "$CONN" 2>/dev/null)"
+    if [[ "$END0_ADDRS" == *"$MGMT_ADDR"* ]]; then
+        echo "    Removing stale $MGMT_ADDR from '$CONN' on $IFACE"
+        nmcli connection modify "$CONN" -ipv4.addresses "$MGMT_ADDR"
+        nmcli device reapply "$IFACE" 2>/dev/null || echo "    WARNING: reapply $IFACE failed — remove address manually" >&2
+    fi
 else
-    echo "    $MGMT_ADDR already in connection"
+    step "Ensuring management address $MGMT_ADDR on $IFACE"
+    CURRENT_ADDRS="$(nmcli -t -f ipv4.addresses connection show "$CONN" 2>/dev/null)"
+    if [[ "$CURRENT_ADDRS" != *"$MGMT_ADDR"* ]]; then
+        echo "    Adding $MGMT_ADDR to connection '$CONN'"
+        nmcli connection modify "$CONN" +ipv4.addresses "$MGMT_ADDR"
+    else
+        echo "    $MGMT_ADDR already in connection"
+    fi
+    nmcli device reapply "$IFACE"
+    sleep 1
+    ADDR_OUT="$(ip -4 addr show dev "$IFACE")"
+    if ! grep -q "$MGMT_IP" <<< "$ADDR_OUT"; then
+        echo "FAILED: $MGMT_IP not present on $IFACE after reapply" >&2
+        exit 1
+    fi
+    if ! grep -q "dynamic" <<< "$ADDR_OUT"; then
+        echo "WARNING: DHCP address may have been lost on $IFACE — check manually" >&2
+    fi
+    echo "    $MGMT_IP confirmed on $IFACE"
 fi
-
-nmcli device reapply "$IFACE"
-
-sleep 1
-ADDR_OUT="$(ip -4 addr show dev "$IFACE")"
-if ! grep -q "$MGMT_IP" <<< "$ADDR_OUT"; then
-    echo "FAILED: $MGMT_IP not present on $IFACE after reapply" >&2
-    exit 1
-fi
-if ! grep -q "dynamic" <<< "$ADDR_OUT"; then
-    echo "WARNING: DHCP address may have been lost on $IFACE — check manually" >&2
-fi
-echo "    $MGMT_IP confirmed on $IFACE"
 
 # --- Start services ----------------------------------------------------------
 step "Enabling and (re)starting both instances"
