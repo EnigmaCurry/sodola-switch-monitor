@@ -21,9 +21,16 @@
     {
       "vid": 10,
       "name": "lan",
-      "member_ports": "1-9",
+      "member_ports": "1-6,8-9",
       "tagged_ports": "9",
-      "untagged_ports": "1-8"
+      "untagged_ports": "1-6,8"
+    },
+    {
+      "vid": 20,
+      "name": "isolated",
+      "member_ports": "6-7",
+      "tagged_ports": "6",
+      "untagged_ports": "7"
     }
   ],
   "pvid": [
@@ -55,11 +62,11 @@
     {
       "port": 6,
       "pvid": 10,
-      "accepted_frame_type": "Untagged Only"
+      "accepted_frame_type": "All"
     },
     {
       "port": 7,
-      "pvid": 10,
+      "pvid": 20,
       "accepted_frame_type": "Untagged Only"
     },
     {

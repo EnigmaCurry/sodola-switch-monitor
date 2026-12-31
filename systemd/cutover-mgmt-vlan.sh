@@ -28,6 +28,11 @@ _PVS_ALL="1:10:All;2:10:All;3:10:All;4:10:All;5:10:All;6:10:All;7:10:All;8:10:Al
 _PVS1="1:10:All;2:10:Untagged Only;3:10:Untagged Only;4:10:Untagged Only;5:10:Untagged Only;6:10:Untagged Only;7:10:Untagged Only;8:10:Untagged Only;9:1:Tagged Only"
 _PVS2="1:10:Untagged Only;2:10:Untagged Only;3:10:Untagged Only;4:10:Untagged Only;5:10:Untagged Only;6:10:Untagged Only;7:10:Untagged Only;8:10:Untagged Only;9:1:Tagged Only"
 
+# Isolation: VLAN 20 on nogn-1; router port 6 carries VLAN 20 tagged;
+# isolated port 7 is untagged VLAN 20 only.
+ISO_VLAN=20; ISO_NAME=isolated; ISO_ROUTER_PORT=6; ISO_PORT=7
+_PVS1_ISO="1:10:All;2:10:Untagged Only;3:10:Untagged Only;4:10:Untagged Only;5:10:Untagged Only;6:10:All;7:20:Untagged Only;8:10:Untagged Only;9:1:Tagged Only"
+
 stage=init; switch_touched=false; MODE=cutover; YES=false
 for arg in "$@"; do
   case $arg in
@@ -94,7 +99,7 @@ cleanup() {
         printf 'Re-run: sudo bash %s\n' "$0"
       fi
       ;;
-    phase4|target)
+    phase4|phase5|target)
       info "nogn-1 is $cs — keeping m2mini tagged"
       ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
       ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
@@ -145,7 +150,8 @@ state_of_nogn1() {
     "1:1-9:9:1-8;10:1-9:9:1-8|$_PV1")          echo phase2 ;;
     "1:1-9:9:1-8;10:1-9:9:1-8|$_PVS_ALL")      echo phase3 ;;
     "1:1,9:1,9:-;10:1-9:9:1-8|$_PVS_ALL")      echo phase4 ;;
-    "1:1,9:1,9:-;10:1-9:9:1-8|$_PVS1")         echo target ;;
+    "1:1,9:1,9:-;10:1-9:9:1-8|$_PVS1")         echo phase5 ;;
+    "1:1,9:1,9:-;10:1-6,8-9:9:1-6,8;20:6-7:6:7|$_PVS1_ISO") echo target ;;
     *)                                           echo unknown ;;
   esac
 }
@@ -244,7 +250,8 @@ do_selftest() {
     else printf 'FAIL: %-40s exp=%s got=%s\n' "$n" "$exp" "$got"; ((++fail)); fi
   }
   for spec in nogn1-current:factory nogn1-phase2:phase2 nogn1-phase3:phase3 \
-              nogn1-phase4:phase4 nogn1-target:target nogn1-bad-pvid:unknown; do
+              nogn1-phase4:phase4 nogn1-phase5:phase5 nogn1-target:target \
+              nogn1-bad-pvid:unknown; do
     local f=${spec%%:*} exp=${spec##*:}
     if [[ ! -f $FIXTURE_DIR/$f.json ]]; then printf 'SKIP: %s (missing)\n' "$f"; continue; fi
     j=$(< "$FIXTURE_DIR/$f.json"); _chk "state_of_nogn1($f)" "$exp" "$(state_of_nogn1 "$j")"
@@ -306,6 +313,13 @@ do_rollback() {
   case $s in
     factory) info "Already factory-like" ;;
     target)
+      info "Undoing port $ISO_PORT isolation"
+      garp; sw "http://$NOGN1" set-pvid --ports $ISO_PORT --pvid 10 --accept untag-only 2>/dev/null || true
+      garp; sw "http://$NOGN1" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T 2>/dev/null || true
+      garp; sw "http://$NOGN1" delete-vlan $ISO_VLAN 2>/dev/null || true
+      garp; sw "http://$NOGN1" set-pvid --ports $ISO_ROUTER_PORT --pvid 10 --accept untag-only 2>/dev/null || true
+      ;&
+    phase5)
       info "Reverting untag-only to All on nogn-1 ports 2-8"
       garp; sw "http://$NOGN1" set-pvid --ports 2,3,4,5,6,7,8 --pvid 10 --accept all 2>/dev/null || true
       ;&
@@ -345,7 +359,7 @@ do_cutover() {
   [[ $s2 == pre || $s2 == phase4 || $s2 == target ]] \
     || die "nogn-2 must be pre, phase4, or target (got $s2)"
 
-  if [[ $s1 == target || $s1 == phase4 ]]; then
+  if [[ $s1 == target || $s1 == phase5 || $s1 == phase4 ]]; then
     # Already past Phase 4 — ensure m2mini is on tagged VLAN
     if ! grep -q "$MGMT" < <(ip -4 addr show dev "$VLAN_IFACE" 2>/dev/null); then
       info "nogn-1 $s1, moving m2mini to $VLAN_IFACE"
@@ -451,8 +465,8 @@ do_cutover() {
     j1=$(get_json_asym "$NOGN1" "$NOGN1_MAC" 2>/dev/null) \
       || die "Phase 5: cannot reach nogn-1 after untag-only"
     s1=$(state_of_nogn1 "$j1")
-    [[ $s1 == target ]] || die "nogn-1 expected target after untag-only, got $s1"
-    info "nogn-1 now target"
+    [[ $s1 == phase5 ]] || die "nogn-1 expected phase5 after untag-only, got $s1"
+    info "nogn-1 now phase5"
   fi
   if [[ $s2 == phase4 ]]; then
     info "Phase 5: untag-only on nogn-2 ports 1-8"
@@ -473,11 +487,11 @@ do_cutover() {
   ip neigh flush dev "$VLAN_IFACE" 2>/dev/null || true
   if j1=$(get_json "$NOGN1" "$NOGN1_MAC" 2>/dev/null) \
      && j2=$(get_json "$NOGN2" "$NOGN2_MAC" 2>/dev/null); then
-    stage=finished
+    stage=symmetric
     s1=$(state_of_nogn1 "$j1"); s2=$(state_of_nogn2 "$j2")
-    if [[ $s1 != target ]]; then
+    if [[ $s1 != phase5 && $s1 != target ]]; then
       local sig; sig=$(jq -r "$_JQ_SIG" <<< "$j1")
-      printf '\nWARNING: nogn-1 is %s (expected target)\nSignature: %s\n' "$s1" "$sig" >&2
+      printf '\nWARNING: nogn-1 is %s (expected phase5 or target)\nSignature: %s\n' "$s1" "$sig" >&2
       exit 1
     fi
     if [[ $s2 != target ]]; then
@@ -492,6 +506,30 @@ do_cutover() {
     ip neigh replace "$NOGN2" lladdr "${NOGN2_MAC,,}" dev "$VLAN_IFACE" nud permanent
     die "Symmetric management not achieved"
   fi
+
+  # Phase 6: isolate port on nogn-1 into its own VLAN
+  if [[ $s1 == phase5 ]]; then
+    info "Phase 6: isolating port $ISO_PORT into VLAN $ISO_VLAN on nogn-1"
+    switch_touched=true
+    # Port 6 must accept all frame types to carry VLAN 20 tagged
+    sw "http://$NOGN1" set-pvid --ports $ISO_ROUTER_PORT --pvid 10 --accept all \
+      || die "Phase 6: set port $ISO_ROUTER_PORT accept all failed"
+    # Create VLAN 20: port 6 tagged (router uplink), port 7 untagged (isolated device)
+    sw "http://$NOGN1" set-vlan $ISO_VLAN --name $ISO_NAME --ports X,X,X,X,X,T,U,X,X \
+      || die "Phase 6: set-vlan $ISO_VLAN failed"
+    # Port 7 PVID -> VLAN 20, untag-only
+    sw "http://$NOGN1" set-pvid --ports $ISO_PORT --pvid $ISO_VLAN --accept untag-only \
+      || die "Phase 6: set port $ISO_PORT PVID $ISO_VLAN failed"
+    # Remove port 7 from VLAN 10
+    sw "http://$NOGN1" set-vlan 10 --name lan --ports U,U,U,U,U,U,X,U,T \
+      || die "Phase 6: remove port $ISO_PORT from VLAN 10 failed"
+    j1=$(get_json "$NOGN1" "$NOGN1_MAC" 2>/dev/null) \
+      || die "Phase 6: cannot reach nogn-1 after isolation"
+    s1=$(state_of_nogn1 "$j1")
+    [[ $s1 == target ]] || die "nogn-1 expected target after isolation, got $s1"
+    info "nogn-1 now target (port $ISO_PORT isolated to VLAN $ISO_VLAN)"
+  fi
+  stage=finished
 
   # Final report
   printf '\n=== CUTOVER COMPLETE (not saved to flash) ===\n'
