@@ -72,14 +72,29 @@ sudo nmcli connection up "Wired connection 1"
 
 ## Install
 
-Build in the worktree:
+Build in the worktree, then run the install script:
 
 ```bash
 cd /var/tmp/sodola-service
 build-in-scope cargo build --release
+sudo systemd/install.sh
 ```
 
-Then run these commands as root to install both instances:
+The script:
+- Installs the binary to `/usr/local/bin/`
+- Creates the `sodola` system user
+- Copies HCL configs and env files to `/etc/sodola-switch-monitor/`
+  (existing env files that differ are left alone with a warning)
+- Installs the unit and per-instance IPAddressAllow drop-ins
+- Adds the management address `192.168.2.2/24` to `end0` via
+  NetworkManager if not already present (`nmcli device reapply`, no link bounce)
+- Enables and starts both instances, then verifies they are active
+
+To remove everything: `sudo systemd/uninstall.sh` (leaves the `sodola`
+user and the management address; prints manual commands for those).
+
+<details>
+<summary>Manual install steps (reference)</summary>
 
 ```bash
 # 1. Install binary
@@ -125,6 +140,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now sodola-switch-monitor@sw-factory sodola-switch-monitor@sw-vlan
 ```
 
+</details>
+
 ## Check
 
 ```bash
@@ -143,6 +160,17 @@ journal logs a clear message and skips that interval.
 ## Disable and remove
 
 ```bash
+sudo systemd/uninstall.sh
+```
+
+This stops and disables both instances, removes the unit, drop-in dirs,
+config directory, binary, and sysusers file. It leaves the `sodola` user
+and the management address in place, printing manual commands for those.
+
+<details>
+<summary>Manual removal steps (reference)</summary>
+
+```bash
 sudo systemctl disable --now sodola-switch-monitor@sw-factory sodola-switch-monitor@sw-vlan
 sudo rm /etc/systemd/system/sodola-switch-monitor@.service
 sudo rm -rf /etc/systemd/system/sodola-switch-monitor@sw-factory.service.d
@@ -154,6 +182,8 @@ sudo rm /etc/sysusers.d/sodola-switch-monitor.conf
 # The user can be left (harmless) or removed:
 sudo userdel sodola
 ```
+
+</details>
 
 ## Switch from monitor-only to enforcing
 
