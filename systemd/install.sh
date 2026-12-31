@@ -238,14 +238,20 @@ else
 fi
 
 # --- Start services ----------------------------------------------------------
-step "Enabling and (re)starting both instances"
+step "Enabling and (re)starting instances (one at a time)"
 for inst in "${INSTANCES[@]}"; do
-    systemctl enable "sodola-switch-monitor@${inst}" 2>/dev/null
-    systemctl restart "sodola-switch-monitor@${inst}"
+    unit="sodola-switch-monitor@${inst}"
+    systemctl enable "$unit" 2>/dev/null
+    systemctl restart "$unit"
+    for _try in 1 2 3 4 5; do
+        state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+        [[ "$state" == "active" ]] && break
+        sleep 2
+    done
 done
 
-echo "    Waiting 8 seconds for first intervals..."
-sleep 8
+echo "    Waiting 5 seconds for first intervals..."
+sleep 5
 
 # --- Verify ------------------------------------------------------------------
 step "Checking service status"

@@ -326,8 +326,7 @@ port got no connection — it is not known whether by untag-only or by
 VLAN membership, since it was not tried before the change.
 Management from VLAN 20 (port 7) tested: nogn-1 reachable (HTTP 200),
 nogn-2 not (VLAN 20 not carried there).
-`--rollback` has never been run live. The updated `install.sh` address
-logic has not been run as root.
+`--rollback` has never been run live.
 
 ### Cutover procedure
 
