@@ -296,10 +296,10 @@ separately).
 
 | Situation | Recovery |
 |-----------|----------|
-| Before `--save` | Power-cycle both switches (restores factory/pre-script state) |
+| Before `--save` | Power-cycle nogn-1; if nogn-2 also unreachable, power-cycle it too. Both return to factory VLANs (all ports untagged VLAN 1) at their saved IPs and passwords — the current port-9 tagging is unsaved too |
 | After `--save` | Factory-reset button on each switch, then re-configure IPs at `192.168.2.3`/`.4` |
 | m2mini only | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` |
-| Full rollback | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` (reverses switch + m2mini) |
+| Full rollback | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` (reverses nogn-1 + m2mini; leaves VLAN 10; does not touch nogn-2) |
 
 ### Monitor baselines
 

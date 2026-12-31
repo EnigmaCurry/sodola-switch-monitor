@@ -8,7 +8,10 @@ switch {
   port "1" {
     pvid   = 10
     accept = "all"
-    vlans { tagged = [1]; untagged = [10] }
+    vlans {
+      tagged   = [1]
+      untagged = [10]
+    }
   }
   port "2" {
     pvid   = 10
