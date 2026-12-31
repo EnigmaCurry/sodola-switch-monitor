@@ -7,6 +7,7 @@
 #   url  = "http://192.168.2.1"
 #   user = "admin"
 #   pass = "admin"
+#   mac  = "1c:2a:a3:1a:47:42"
 # }
 
 switch {
