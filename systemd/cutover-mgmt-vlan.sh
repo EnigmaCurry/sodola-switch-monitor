@@ -50,13 +50,64 @@ power_cycle_msg() {
   printf '!!! Both return to factory VLANs (all ports untagged VLAN 1) at their saved IPs and passwords !!!\n\n'
 }
 
-# --- Cleanup trap: asymmetric stage => rollback m2mini ---
+# --- Cleanup trap: state-aware rollback when exiting while asymmetric ---
 cleanup() {
   local rc=$?
-  if [[ $stage == asymmetric ]]; then
-    warn "Exiting while asymmetric — rolling back m2mini"
-    rollback_m2mini || warn "m2mini rollback incomplete"
+  if [[ $stage != asymmetric ]]; then exit "$rc"; fi
+  warn "Exiting while asymmetric — reading nogn-1 to decide rollback"
+  local cj cs
+  if cj=$(get_json_asym "$NOGN1" "$NOGN1_MAC" 2>/dev/null); then
+    cs=$(state_of_nogn1 "$cj")
+  else
+    cs=unreachable
   fi
+  case $cs in
+    factory|phase2)
+      info "nogn-1 is $cs — untagged management is correct"
+      rollback_m2mini || warn "m2mini rollback incomplete"
+      info "Result: m2mini untagged, switches at $cs"
+      ;;
+    phase3)
+      warn "nogn-1 has PVIDs=10 — reverting PVIDs to 1"
+      garp
+      if sw "http://$NOGN1" set-pvid --ports 1,2,3,4,5,6,7,8 --pvid 1 --accept all 2>/dev/null; then
+        local vj vs
+        if vj=$(get_json_asym "$NOGN1" "$NOGN1_MAC" 2>/dev/null); then
+          vs=$(state_of_nogn1 "$vj")
+          if [[ $vs == phase2 || $vs == factory ]]; then
+            info "nogn-1 reverted to $vs"
+            rollback_m2mini || warn "m2mini rollback incomplete"
+            info "Result: m2mini untagged, nogn-1 at $vs"
+          else
+            warn "Result: nogn-1 is $vs after revert — m2mini left tagged (permanent neighbors in place)"
+            printf 'Re-run: sudo bash %s\n' "$0"
+          fi
+        else
+          warn "Result: cannot verify nogn-1 — m2mini left tagged (permanent neighbors in place)"
+          printf 'Re-run: sudo bash %s\n' "$0"
+        fi
+      else
+        warn "Result: cannot reach nogn-1 to revert PVIDs — m2mini left tagged (permanent neighbors in place)"
+        printf 'Re-run: sudo bash %s\n' "$0"
+      fi
+      ;;
+    target)
+      info "nogn-1 is target — keeping m2mini tagged"
+      ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
+      ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
+      if get_json "$NOGN1" "$NOGN1_MAC" >/dev/null 2>&1 \
+         && get_json "$NOGN2" "$NOGN2_MAC" >/dev/null 2>&1; then
+        info "Result: symmetric tagged management confirmed; m2mini stays on $VLAN_IFACE"
+      else
+        warn "Result: symmetric management not fully verified; m2mini stays on $VLAN_IFACE"
+      fi
+      ;;
+    *)
+      rollback_m2mini || warn "m2mini rollback incomplete"
+      power_cycle_msg "NOGN-1 ${cs^^} DURING CLEANUP"
+      info "Result: m2mini rolled back to untagged"
+      ;;
+  esac
   exit "$rc"
 }
 trap cleanup EXIT
@@ -141,7 +192,7 @@ setup_m2mini() {
       ip addr del "$MGMT/$MASK" dev "$IFACE" 2>/dev/null || true
     fi
     if grep -q "$MGMT" < <(ip -4 addr show dev "$IFACE" 2>/dev/null); then
-      warn "$MGMT still on $IFACE (dual-homed)"
+      die "$MGMT still on $IFACE after move; tagged tests would be unreliable"
     fi
     grep -q "$MGMT" < <(ip -4 addr show dev "$VLAN_IFACE" 2>/dev/null) \
       || die "$MGMT lost from $VLAN_IFACE during move"
@@ -150,6 +201,11 @@ setup_m2mini() {
   ip neigh replace "$NOGN1" lladdr "${NOGN1_MAC,,}" dev "$VLAN_IFACE" nud permanent
   ip neigh replace "$NOGN2" lladdr "${NOGN2_MAC,,}" dev "$VLAN_IFACE" nud permanent
   garp
+  local rt
+  rt=$(ip -o route get "$NOGN1" 2>/dev/null) || die "No route to $NOGN1"
+  [[ $rt == *"dev $VLAN_IFACE"* ]] || die "Route to $NOGN1 not via $VLAN_IFACE: $rt"
+  rt=$(ip -o route get "$NOGN2" 2>/dev/null) || die "No route to $NOGN2"
+  [[ $rt == *"dev $VLAN_IFACE"* ]] || die "Route to $NOGN2 not via $VLAN_IFACE: $rt"
 }
 
 rollback_m2mini() {
@@ -272,15 +328,32 @@ do_cutover() {
 
   if [[ $s1 == target ]]; then
     # Already target — ensure m2mini is on tagged VLAN
-    if grep -q "$MGMT" < <(ip -4 addr show dev "$VLAN_IFACE" 2>/dev/null); then
-      info "nogn-1 target, m2mini already on $VLAN_IFACE"
-    else
+    if ! grep -q "$MGMT" < <(ip -4 addr show dev "$VLAN_IFACE" 2>/dev/null); then
       info "nogn-1 target, moving m2mini to $VLAN_IFACE"
       setup_m2mini
     fi
+    # Fix nogn-2 trunk if still pre
+    if [[ $s2 == pre ]]; then
+      info "VLAN 10 trunk on nogn-2 port 9"
+      local gj=get_json
+      if [[ $stage == asymmetric ]]; then gj=get_json_asym; fi
+      garp 2>/dev/null || true
+      sw "http://$NOGN2" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T \
+        || die "set-vlan 10 on nogn-2 failed"
+      j2=$("$gj" "$NOGN2" "$NOGN2_MAC"); s2=$(state_of_nogn2 "$j2")
+      [[ $s2 == target ]] || die "nogn-2 expected target, got $s2"
+      info "nogn-2 now target"
+    fi
+    # Remove asymmetric helpers, test pure symmetric management on both
+    ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
+    ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
+    ip neigh flush dev "$VLAN_IFACE" 2>/dev/null || true
     get_json "$NOGN1" "$NOGN1_MAC" >/dev/null \
-      || die "nogn-1 unreachable via tagged VLAN 1"
-    info "Symmetric tagged management confirmed"
+      || die "nogn-1 unreachable via symmetric tagged management"
+    get_json "$NOGN2" "$NOGN2_MAC" >/dev/null \
+      || die "nogn-2 unreachable via symmetric tagged management"
+    stage=finished
+    info "Symmetric tagged management confirmed for both switches"
   else
     printf '\nPlan: VLAN 1 tagged + VLAN 10 untagged on nogn-1.'
     if [[ $s2 == pre ]]; then printf ' VLAN 10 trunk on nogn-2 port 9.'; fi
@@ -302,6 +375,16 @@ do_cutover() {
       j1=$(get_json_asym "$NOGN1" "$NOGN1_MAC"); s1=$(state_of_nogn1 "$j1")
       [[ $s1 == phase2 ]] || die "Expected phase2, got $s1"
       info "Phase 2 OK"
+    fi
+
+    # Fix nogn-2 trunk if still pre (before Phase 3, harmless here)
+    if [[ $s2 == pre ]]; then
+      info "VLAN 10 trunk on nogn-2 port 9"
+      garp; sw "http://$NOGN2" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T \
+        || die "set-vlan 10 on nogn-2 failed"
+      j2=$(get_json_asym "$NOGN2" "$NOGN2_MAC"); s2=$(state_of_nogn2 "$j2")
+      [[ $s2 == target ]] || die "nogn-2 expected target, got $s2"
+      info "nogn-2 now target"
     fi
 
     # Phase 3: PVIDs to 10 on nogn-1 ports 1-8
@@ -335,36 +418,33 @@ do_cutover() {
       info "Phase 4: VLAN 1 -> tagged-only (port 1,9) on nogn-1"
       garp; sw "http://$NOGN1" set-vlan 1 --ports T,X,X,X,X,X,X,X,T 2>/dev/null || true
       sleep 2
-      if ! j1=$(get_json_asym "$NOGN1" "$NOGN1_MAC" 2>/dev/null); then
-        power_cycle_msg "NOGN-1 UNREACHABLE AFTER VLAN 1 PRUNE"
-        die "Phase 4: unreachable"
+      # Pure symmetric test: remove all asymmetric helpers first
+      ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
+      ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
+      ip neigh flush dev "$VLAN_IFACE" 2>/dev/null || true
+      if j1=$(get_json "$NOGN1" "$NOGN1_MAC" 2>/dev/null) \
+         && j2=$(get_json "$NOGN2" "$NOGN2_MAC" 2>/dev/null); then
+        stage=finished
+        s1=$(state_of_nogn1 "$j1"); s2=$(state_of_nogn2 "$j2")
+        if [[ $s1 != target ]]; then
+          local sig; sig=$(jq -r "$_JQ_SIG" <<< "$j1")
+          printf '\nWARNING: nogn-1 is %s (expected target)\nSignature: %s\n' "$s1" "$sig" >&2
+          exit 1
+        fi
+        if [[ $s2 != target ]]; then
+          local sig; sig=$(jq -r "$_JQ_SIG" <<< "$j2")
+          printf '\nWARNING: nogn-2 is %s (expected target)\nSignature: %s\n' "$s2" "$sig" >&2
+          exit 1
+        fi
+        info "Phase 4 OK — both switches at target, symmetric management confirmed"
+      else
+        warn "Symmetric management failed after VLAN 1 prune — restoring asymmetric helpers"
+        ip neigh replace "$NOGN1" lladdr "${NOGN1_MAC,,}" dev "$VLAN_IFACE" nud permanent
+        ip neigh replace "$NOGN2" lladdr "${NOGN2_MAC,,}" dev "$VLAN_IFACE" nud permanent
+        die "Phase 4: symmetric management not achieved"
       fi
-      s1=$(state_of_nogn1 "$j1")
-      [[ $s1 == target ]] || die "Expected target, got $s1"
-      if ! j2=$(get_json_asym "$NOGN2" "$NOGN2_MAC" 2>/dev/null); then
-        power_cycle_msg "NOGN-2 UNREACHABLE AFTER VLAN 1 PRUNE"
-        warn "nogn-2 unreachable during verification"
-      else s2=$(state_of_nogn2 "$j2"); fi
-      info "Phase 4 OK — nogn-1 target reached"
     fi
   fi
-
-  # Fix nogn-2 trunk if still pre
-  if [[ $s2 == pre ]]; then
-    info "VLAN 10 trunk on nogn-2 port 9"
-    local gj=get_json
-    if [[ $stage == asymmetric ]]; then gj=get_json_asym; fi
-    garp 2>/dev/null || true
-    sw "http://$NOGN2" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T \
-      || die "set-vlan 10 on nogn-2 failed"
-    j2=$("$gj" "$NOGN2" "$NOGN2_MAC"); s2=$(state_of_nogn2 "$j2")
-    [[ $s2 == target ]] || die "nogn-2 expected target, got $s2"
-    info "nogn-2 now target"
-  fi
-
-  stage=finished
-  ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
-  ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
 
   # Final report
   printf '\n=== CUTOVER COMPLETE (not saved to flash) ===\n'

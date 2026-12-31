@@ -279,18 +279,22 @@ sudo systemd/install.sh
 
 The cutover proceeds in phases, each verifiable before the next:
 1. **Phase 1** (m2mini only): Create `end0.1`, move management address,
-   test the asymmetric path. Fully rolled back on failure.
-2. **Phase 2** (switch writes): Create VLAN 10 on both switches. No
-   traffic change.
-3. **Phase 3** (PVID change): Move LAN to VLAN 10 on nogn-1. Gateway
-   tested; reverted on failure.
-4. **Phase 4** (tagged-only): Set VLAN 1 on port 1 to tagged-only.
-   Full verification and untagged-ARP test.
-5. **Phase 5** (persist): Make `end0.1` permanent in NetworkManager.
+   set permanent neighbor entries, verify routes via `end0.1`. Rolled back
+   on failure.
+2. **Phase 2** (switch writes): Create VLAN 10 on nogn-1. Fix nogn-2
+   trunk (port 9 tagged) if still pre. No traffic change yet.
+3. **Phase 3** (PVID change): Set PVIDs to 10 on nogn-1 ports 1-8.
+   Gateway tested; PVIDs reverted on failure.
+4. **Phase 4** (tagged-only): Set VLAN 1 to tagged-only on nogn-1
+   ports 1,9. Then removes all asymmetric helpers and verifies pure
+   symmetric tagged management on both switches.
 
-The script can be re-run safely: it detects which phases are already done
-and resumes from the right point. It never saves to flash (use `--save`
-separately).
+Cleanup is state-aware: if the script exits while m2mini is in asymmetric
+mode, it reads nogn-1's state to decide whether to roll back (factory/phase2),
+revert PVIDs first (phase3), keep m2mini tagged (target), or advise a power
+cycle (unreachable). The script can be re-run safely: it detects which phases
+are already done and resumes from the right point. It never saves to flash
+(use `--save` separately).
 
 ### Recovery
 
