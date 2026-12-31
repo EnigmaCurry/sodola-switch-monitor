@@ -14,6 +14,19 @@ declare -A MIGRATE_MAP=([sw-factory]=nogn-1 [sw-vlan]=nogn-2)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# --- Arguments ----------------------------------------------------------------
+BASELINES_DIR="$SCRIPT_DIR"
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --baselines) BASELINES_DIR="$(cd "$2" && pwd)" || exit 1; shift 2 ;;
+        *) echo "Usage: $0 [--baselines DIR]" >&2; exit 1 ;;
+    esac
+done
+for inst in "${INSTANCES[@]}"; do
+    [[ -f "$BASELINES_DIR/${inst}.hcl" ]] \
+        || { echo "Error: missing baseline: $BASELINES_DIR/${inst}.hcl" >&2; exit 1; }
+done
+
 # --- Helpers -----------------------------------------------------------------
 step() { echo "==> $1"; }
 
@@ -38,9 +51,9 @@ fi
 SOURCE_FILES=(
     "$SCRIPT_DIR/sodola-switch-monitor@.service"
     "$SCRIPT_DIR/sodola-switch-monitor.sysusers"
-    "$SCRIPT_DIR/nogn-1.hcl"
+    "$BASELINES_DIR/nogn-1.hcl"
     "$SCRIPT_DIR/nogn-1.env"
-    "$SCRIPT_DIR/nogn-2.hcl"
+    "$BASELINES_DIR/nogn-2.hcl"
     "$SCRIPT_DIR/nogn-2.env"
 )
 for f in "${SOURCE_FILES[@]}"; do
@@ -120,9 +133,9 @@ systemd-sysusers
 step "Creating /etc/sodola-switch-monitor"
 install -d -m 755 /etc/sodola-switch-monitor
 
-step "Installing HCL configs"
+step "Installing HCL configs (from $BASELINES_DIR)"
 for inst in "${INSTANCES[@]}"; do
-    install -m 644 "$SCRIPT_DIR/${inst}.hcl" /etc/sodola-switch-monitor/
+    install -m 644 "$BASELINES_DIR/${inst}.hcl" /etc/sodola-switch-monitor/
 done
 
 step "Installing env files (credentials)"

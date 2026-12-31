@@ -309,9 +309,16 @@ are already done and resumes from the right point. It never saves to flash
 
 The current baselines (`systemd/nogn-1.hcl`, `systemd/nogn-2.hcl`) match
 the factory/pre-cutover state. The segmented baselines are in
-`systemd/segmented/`. After the cutover and `--save`, copy them over the
-top-level files and re-run `sudo systemd/install.sh` to update the
-running services.
+`systemd/segmented/`. After the cutover and `--save`, install the segmented
+baselines:
+
+```bash
+sudo bash systemd/install.sh --baselines systemd/segmented
+```
+
+`--baselines DIR` tells `install.sh` to take `nogn-1.hcl` and `nogn-2.hcl`
+from DIR instead of its own directory; everything else (binary, units, env
+files) is installed as before.
 
 ## History
 

@@ -17,7 +17,8 @@ NM_CONN="Wired connection 1"; VLAN_CONN=end0-vlan1-mgmt
 GATEWAY=10.13.14.1
 MON=${SODOLA_MONITOR:-sodola-switch-monitor}
 RYAN_HOME=/home/ryan
-FIXTURE_DIR="${FIXTURE_DIR:-$(dirname "$0")/cutover-fixtures}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+FIXTURE_DIR="${FIXTURE_DIR:-$SCRIPT_DIR/cutover-fixtures}"
 LOG="/var/tmp/cutover-$(date +%Y%m%d-%H%M%S).log"
 
 # State-detection constants (jq signature and expected PVID strings)
@@ -25,7 +26,7 @@ _JQ_SIG='([.vlans | sort_by(.vid)[] | "\(.vid):\(.member_ports):\(.tagged_ports)
 _PV1="1:1:All;2:1:All;3:1:All;4:1:All;5:1:All;6:1:All;7:1:All;8:1:All;9:1:Tagged Only"
 _PVS="1:10:All;2:10:All;3:10:All;4:10:All;5:10:All;6:10:All;7:10:All;8:10:All;9:1:Tagged Only"
 
-stage=init; MODE=cutover; YES=false
+stage=init; switch_touched=false; MODE=cutover; YES=false
 for arg in "$@"; do
   case $arg in
     --rollback) MODE=rollback ;; --save) MODE=save ;;
@@ -104,8 +105,17 @@ cleanup() {
       ;;
     *)
       rollback_m2mini || warn "m2mini rollback incomplete"
-      power_cycle_msg "NOGN-1 ${cs^^} DURING CLEANUP"
-      info "Result: m2mini rolled back to untagged"
+      local uj us
+      if uj=$(get_json "$NOGN1" "$NOGN1_MAC" 2>/dev/null); then
+        us=$(state_of_nogn1 "$uj")
+        info "Result: m2mini back to untagged; switches reachable via untagged (nogn-1: $us). No power-cycle needed."
+        if [[ $switch_touched == false ]]; then
+          info "nogn-1 did not answer tagged management on port 1, or the asymmetric path does not work on this host"
+        fi
+      else
+        power_cycle_msg "NOGN-1 ${cs^^} DURING CLEANUP"
+        info "Result: m2mini rolled back to untagged"
+      fi
       ;;
   esac
   exit "$rc"
@@ -338,6 +348,7 @@ do_cutover() {
       local gj=get_json
       if [[ $stage == asymmetric ]]; then gj=get_json_asym; fi
       garp 2>/dev/null || true
+      switch_touched=true
       sw "http://$NOGN2" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T \
         || die "set-vlan 10 on nogn-2 failed"
       j2=$("$gj" "$NOGN2" "$NOGN2_MAC"); s2=$(state_of_nogn2 "$j2")
@@ -370,6 +381,7 @@ do_cutover() {
     # Phase 2: VLAN 10 on nogn-1
     if [[ $s1 == factory ]]; then
       info "Phase 2: VLAN 10 on nogn-1 (ports 1-8 untagged, 9 tagged)"
+      switch_touched=true
       garp; sw "http://$NOGN1" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T \
         || die "set-vlan 10 on nogn-1 failed"
       j1=$(get_json_asym "$NOGN1" "$NOGN1_MAC"); s1=$(state_of_nogn1 "$j1")
@@ -380,6 +392,7 @@ do_cutover() {
     # Fix nogn-2 trunk if still pre (before Phase 3, harmless here)
     if [[ $s2 == pre ]]; then
       info "VLAN 10 trunk on nogn-2 port 9"
+      switch_touched=true
       garp; sw "http://$NOGN2" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T \
         || die "set-vlan 10 on nogn-2 failed"
       j2=$(get_json_asym "$NOGN2" "$NOGN2_MAC"); s2=$(state_of_nogn2 "$j2")
@@ -390,6 +403,7 @@ do_cutover() {
     # Phase 3: PVIDs to 10 on nogn-1 ports 1-8
     if [[ $s1 == phase2 ]]; then
       info "Phase 3: PVID 10 on nogn-1 ports 1-8"
+      switch_touched=true
       garp; sw "http://$NOGN1" set-pvid --ports 1,2,3,4,5,6,7,8 --pvid 10 --accept all \
         || die "set-pvid failed"
       if ! ping -c 3 -W 2 "$GATEWAY" >/dev/null 2>&1; then
@@ -416,6 +430,7 @@ do_cutover() {
     # Phase 4: prune VLAN 1 to tagged-only on nogn-1 ports 1,9
     if [[ $s1 == phase3 ]]; then
       info "Phase 4: VLAN 1 -> tagged-only (port 1,9) on nogn-1"
+      switch_touched=true
       garp; sw "http://$NOGN1" set-vlan 1 --ports T,X,X,X,X,X,X,X,T 2>/dev/null || true
       sleep 2
       # Pure symmetric test: remove all asymmetric helpers first
@@ -463,7 +478,7 @@ do_cutover() {
   printf '\nNext steps:\n'
   printf '  1. Test connectivity: ssh, web traffic, all VLANs\n'
   printf '  2. Save to flash: sudo bash %s --save\n' "$0"
-  printf '  3. Update baselines: sudo systemd/install.sh\n'
+  printf '  3. Update baselines: sudo bash %s/install.sh --baselines %s/segmented\n' "$SCRIPT_DIR" "$SCRIPT_DIR"
 }
 
 # --- Main ---
