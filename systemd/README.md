@@ -86,7 +86,7 @@ Then run these commands as root to install both instances:
 sudo install -m 755 /var/tmp/sodola-service/target/release/sodola-switch-monitor /usr/local/bin/
 
 # 2. Create system user
-sudo install -m 644 /var/tmp/sodola-service/systemd/sodola-switch-monitor.sysusers /usr/lib/sysusers.d/sodola-switch-monitor.conf
+sudo install -m 644 /var/tmp/sodola-service/systemd/sodola-switch-monitor.sysusers /etc/sysusers.d/sodola-switch-monitor.conf
 sudo systemd-sysusers
 
 # 3. Create config directory
@@ -150,7 +150,7 @@ sudo rm -rf /etc/systemd/system/sodola-switch-monitor@sw-vlan.service.d
 sudo systemctl daemon-reload
 sudo rm -rf /etc/sodola-switch-monitor
 sudo rm /usr/local/bin/sodola-switch-monitor
-sudo rm /usr/lib/sysusers.d/sodola-switch-monitor.conf
+sudo rm /etc/sysusers.d/sodola-switch-monitor.conf
 # The user can be left (harmless) or removed:
 sudo userdel sodola
 ```
