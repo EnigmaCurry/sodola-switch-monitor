@@ -307,9 +307,9 @@ enforces isolation with nftables:
 - **No masquerade**: traffic between opt1 and opt1.20 is routed directly
   by the router; no NAT rule catches `oifname opt1.20`.
 
-The device (glinet1, MAC `94:83:c4:f8:c2:5b`) gets a static lease at
-`10.13.20.101`. Port 6 carries VLAN 20 tagged to the router uplink
-(accept All so it passes both VLAN 10 untagged and VLAN 20 tagged).
+The device on port 7 (glinet1) gets a static lease at `10.13.20.101`.
+Port 6 carries VLAN 20 tagged to the router uplink (accept All so it
+passes both VLAN 10 untagged and VLAN 20 tagged).
 
 **The isolated device CAN reach nogn-1's management UI from VLAN 20**
 (tested 2026-12-31 from holocloak's opt1.20 with a temporary
