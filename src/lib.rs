@@ -570,6 +570,19 @@ impl fmt::Display for SodolaError {
 
 impl std::error::Error for SodolaError {}
 
+/// Normalize a MAC address for comparison: lowercase hex digits only, no separators.
+pub fn normalize_mac(mac: &str) -> String {
+    mac.chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Compare two MAC addresses, ignoring case and separators (`:`, `-`, `.`).
+pub fn macs_match(a: &str, b: &str) -> bool {
+    normalize_mac(a) == normalize_mac(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,5 +699,15 @@ mod tests {
         assert!(!ports[1].link_up);
         assert!(!ports[2].link_up);
         assert_eq!(ports[2].port_type, PortType::Fiber);
+    }
+
+    #[test]
+    fn test_macs_match() {
+        assert!(macs_match("1C:2A:A3:1A:47:42", "1c:2a:a3:1a:47:42"));
+        assert!(macs_match("1C:2A:A3:1A:47:42", "1c2aa31a4742"));
+        assert!(macs_match("1C-2A-A3-1A-47-42", "1c:2a:a3:1a:47:42"));
+        assert!(macs_match("1c2a.a31a.4742", "1C:2A:A3:1A:47:42"));
+        assert!(!macs_match("1C:2A:A3:1A:47:42", "1C:2A:A3:1A:47:06"));
+        assert!(!macs_match("", "1C:2A:A3:1A:47:42"));
     }
 }

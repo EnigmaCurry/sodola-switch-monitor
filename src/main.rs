@@ -252,6 +252,8 @@ struct HclSwitchConfig {
     #[serde(default)]
     pass: Option<String>,
     #[serde(default)]
+    mac: Option<String>,
+    #[serde(default)]
     mgmt_iface: Option<String>,
     #[serde(default)]
     router_ip: Option<String>,
@@ -281,12 +283,14 @@ struct HclVlanEntry {
 }
 
 /// Credentials + connection info extracted from HCL switch block.
-#[allow(dead_code)]
 struct HclSwitchAuth {
     url: String,
     user: String,
     pass: String,
+    expected_mac: Option<String>,
+    #[allow(dead_code)]
     mgmt_iface: Option<String>,
+    #[allow(dead_code)]
     router_ip: Option<String>,
 }
 
@@ -311,6 +315,8 @@ fn parse_hcl_config(path: &std::path::Path) -> Result<(HclSwitchAuth, Option<Des
         pass: switch.pass.clone()
             .or_else(|| env::var("SODOLA_PASS").ok())
             .unwrap_or_else(|| "admin".to_string()),
+        expected_mac: switch.mac.clone()
+            .or_else(|| env::var("SODOLA_MAC").ok()),
         mgmt_iface: switch.mgmt_iface.clone(),
         router_ip: switch.router_ip.clone(),
     };
@@ -559,10 +565,28 @@ fn run_supervise_from_env(client: &mut SodolaClient, env_file: &std::path::Path,
             return;
         }
     };
-    run_supervise(client, desired, state_file, dry_run, do_save);
+    let expected_mac = env::var("SODOLA_MAC").ok();
+    run_supervise(client, desired, state_file, dry_run, do_save, expected_mac.as_deref());
 }
 
-fn run_supervise(client: &mut SodolaClient, desired: DesiredState, state_file: Option<&std::path::Path>, dry_run: bool, do_save: bool) {
+fn run_supervise(client: &mut SodolaClient, desired: DesiredState, state_file: Option<&std::path::Path>, dry_run: bool, do_save: bool, expected_mac: Option<&str>) {
+    if let Some(expected) = expected_mac {
+        match client.info() {
+            Ok(info) => {
+                if !sodola_switch_monitor::macs_match(expected, &info.mac_address) {
+                    eprintln!("supervise: identity mismatch: expected MAC {} but got {} — wrong switch or address conflict, skipping",
+                        expected, info.mac_address);
+                    if let Some(path) = state_file {
+                        dump_state_ex(client, path, true, Some((expected, &info.mac_address)));
+                    }
+                    return;
+                }
+            }
+            Err(e) => {
+                eprintln!("supervise: warning: could not verify switch MAC (info failed: {}), proceeding", e);
+            }
+        }
+    }
 
     let current_vlans = match client.vlans() {
         Ok(v) => v,
@@ -767,14 +791,17 @@ fn main() {
                 }
             };
             let sf = state_file.clone();
+            let expected_mac = auth.expected_mac.clone();
             (auth.url, auth.user, auth.pass, Box::new(move |client: &mut SodolaClient| {
                 // Re-parse HCL each time in daemon mode to pick up config changes
-                let (_, desired) = match parse_hcl_config(hcl_path) {
-                    Ok((_, Some(d))) => ((), d),
+                let (new_auth, desired) = match parse_hcl_config(hcl_path) {
+                    Ok((a, Some(d))) => (a, d),
                     Ok((_, None)) => { eprintln!("supervise: no switch port config"); return; }
                     Err(e) => { eprintln!("supervise: {}", e); return; }
                 };
-                run_supervise(client, desired, sf.as_deref(), dry_run, save);
+                let mac = new_auth.expected_mac.as_deref()
+                    .or(expected_mac.as_deref());
+                run_supervise(client, desired, sf.as_deref(), dry_run, save, mac);
             }))
         } else {
             // Env file mode (legacy)
