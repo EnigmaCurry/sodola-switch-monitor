@@ -277,6 +277,12 @@ switch's ARP on `end0`, but the switch itself was reachable.
 a management-VLAN setting (if they do), anyone on the management subnet
 who knows the password can administer them from any VLAN.
 
+**Testing limits:** the untagged-reachability finding was tested from
+m2mini on nogn-1 port 1 only (confirmed a second time on 2026-12-31 with
+a spare address `192.168.2.5` on `end0`: HTTP 200 from both switches),
+not from another device or port. `--rollback` has never been run live.
+The updated `install.sh` address logic has not been run as root.
+
 ### Cutover procedure
 
 ```bash
