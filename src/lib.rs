@@ -23,9 +23,14 @@ impl SodolaClient {
     ///
     /// `base_url` should be like `http://192.168.2.1` (no trailing slash).
     pub fn new(base_url: &str) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(10))
+            .timeout_read(std::time::Duration::from_secs(30))
+            .timeout_write(std::time::Duration::from_secs(10))
+            .build();
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
-            agent: ureq::Agent::new(),
+            agent,
             auth_cookie: None,
         }
     }

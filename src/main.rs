@@ -245,7 +245,8 @@ struct HclRoot {
 
 #[derive(serde::Deserialize)]
 struct HclSwitchConfig {
-    url: String,
+    #[serde(default)]
+    url: Option<String>,
     #[serde(default)]
     user: Option<String>,
     #[serde(default)]
@@ -301,9 +302,15 @@ fn parse_hcl_config(path: &std::path::Path) -> Result<(HclSwitchAuth, Option<Des
     };
 
     let auth = HclSwitchAuth {
-        url: switch.url.clone(),
-        user: switch.user.clone().unwrap_or_else(|| "admin".to_string()),
-        pass: switch.pass.clone().unwrap_or_else(|| "admin".to_string()),
+        url: switch.url.clone()
+            .or_else(|| env::var("SODOLA_URL").ok())
+            .unwrap_or_else(|| "http://192.168.2.1".to_string()),
+        user: switch.user.clone()
+            .or_else(|| env::var("SODOLA_USER").ok())
+            .unwrap_or_else(|| "admin".to_string()),
+        pass: switch.pass.clone()
+            .or_else(|| env::var("SODOLA_PASS").ok())
+            .unwrap_or_else(|| "admin".to_string()),
         mgmt_iface: switch.mgmt_iface.clone(),
         router_ip: switch.router_ip.clone(),
     };
