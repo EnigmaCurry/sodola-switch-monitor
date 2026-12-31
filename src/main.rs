@@ -496,21 +496,32 @@ fn parse_desired_state(env_file: &std::path::Path) -> Result<Option<DesiredState
 }
 
 fn dump_state(client: &SodolaClient, state_file: &std::path::Path) {
+    dump_state_ex(client, state_file, false, None);
+}
+
+fn dump_state_ex(client: &SodolaClient, state_file: &std::path::Path, identity_mismatch: bool, mismatch_macs: Option<(&str, &str)>) {
     #[derive(Serialize)]
     struct SwitchDump {
         timestamp: u64,
-        info: sodola_switch_monitor::SwitchInfo,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        info: Option<sodola_switch_monitor::SwitchInfo>,
         stats: Vec<sodola_switch_monitor::PortStats>,
         vlans: Vec<sodola_switch_monitor::VlanEntry>,
         pvid: Vec<sodola_switch_monitor::PortVlanSetting>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        identity_mismatch: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected_mac: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actual_mac: Option<String>,
     }
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     let info = match client.info() {
-        Ok(v) => v,
-        Err(e) => { eprintln!("supervise: warning: failed to dump switch state: info: {}", e); return; }
+        Ok(v) => Some(v),
+        Err(e) => { eprintln!("supervise: warning: info failed (state dump continues): {}", e); None }
     };
     let stats = match client.port_stats() {
         Ok(v) => v,
@@ -524,7 +535,11 @@ fn dump_state(client: &SodolaClient, state_file: &std::path::Path) {
         Ok(v) => v,
         Err(e) => { eprintln!("supervise: warning: failed to dump switch state: pvid: {}", e); return; }
     };
-    let dump = SwitchDump { timestamp, info, stats, vlans, pvid };
+    let (expected_mac, actual_mac) = match mismatch_macs {
+        Some((e, a)) => (Some(e.to_string()), Some(a.to_string())),
+        None => (None, None),
+    };
+    let dump = SwitchDump { timestamp, info, stats, vlans, pvid, identity_mismatch, expected_mac, actual_mac };
     let json = serde_json::to_string_pretty(&dump).unwrap();
     let tmp = state_file.with_extension("json.tmp");
     if let Err(e) = fs::write(&tmp, &json).and_then(|_| fs::rename(&tmp, state_file)) {

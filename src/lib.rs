@@ -325,8 +325,16 @@ impl SwitchInfo {
                 .ok_or_else(|| SodolaError::Parse(format!("no </td> for '{}'", label)))?;
             Ok(content[..end].trim().to_string())
         };
+        let field_any = |labels: &[&str]| -> Result<String, SodolaError> {
+            for label in labels {
+                if let Ok(v) = field(label) {
+                    return Ok(v);
+                }
+            }
+            Err(SodolaError::Parse(format!("none of {:?} found", labels)))
+        };
         Ok(SwitchInfo {
-            device_type: field("Device Model")?,
+            device_type: field_any(&["Device Model", "Device Type"])?,
             mac_address: field("MAC Address")?,
             ip_address: field("IP Address")?,
             netmask: field("Netmask")?,
@@ -641,6 +649,29 @@ mod tests {
         assert_eq!(settings[0].accepted_frame_type, AcceptedFrameType::UntagOnly);
         assert_eq!(settings[1].pvid, 1);
         assert_eq!(settings[1].accepted_frame_type, AcceptedFrameType::All);
+    }
+
+    #[test]
+    fn test_parse_info_v06_firmware() {
+        // V0.6 firmware uses "Device Type" instead of "Device Model" and
+        // has slightly different HTML (border="1", align attributes, broken </td align>)
+        let html = r#"<html><head><title>System Information</title></head><body><center>
+<fieldset><legend>System Info</legend><br>
+<table border="1">
+  <tr><th width="150">Device Type</th><td align="left" style="width:250px;">SL-SWTGW218AS</td align="center"></tr>
+  <tr><th>MAC Address</th><td align="left" style="width:250px;">1C:2A:A3:1A:47:06</td align="center"></tr>
+  <tr><th>IP Address</th><td align="left" style="width:250px;">192.168.2.1</td align="center"></tr>
+  <tr><th>Netmask</th><td align="left" style="width:250px;">255.255.255.0</td align="center"></tr>
+  <tr><th>Gateway</th><td align="left" style="width:250px;">192.168.2.254</td align="center"></tr>
+  <tr><th>Firmware Version</th><td align="left" style="width:250px;">V0.6</td align="center"></tr>
+  <tr><th>Firmware Date</th><td align="left" style="width:250px;">Jul 18 2023</td align="center"></tr>
+  <tr><th>Hardware Version</th><td align="left" style="width:250px;">V1.1</td align="center"></tr>
+</table></fieldset></center></body></html>"#;
+        let info = SwitchInfo::parse(html).unwrap();
+        assert_eq!(info.device_type, "SL-SWTGW218AS");
+        assert_eq!(info.mac_address, "1C:2A:A3:1A:47:06");
+        assert_eq!(info.firmware_version, "V0.6");
+        assert_eq!(info.firmware_date, "Jul 18 2023");
     }
 
     #[test]
