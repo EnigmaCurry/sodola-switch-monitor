@@ -1,16 +1,10 @@
-# Sodola SL-SWTGW218AS factory-state baseline (monitor-only)
-#
-# URL and credentials come from the EnvironmentFile (sw1.env);
-# uncomment and set here to override:
-#
-# switch {
-#   url  = "http://192.168.2.1"
-#   user = "admin"
-#   pass = "admin"
-#   mac  = "1c:2a:a3:1a:47:42"
-# }
+# sw-factory: Sodola SL-SWTGW218AS at 192.168.2.3
+# MAC 1c:2a:a3:1a:47:42, firmware V1.9
+# Factory-state baseline (VLAN 1 only, all ports untagged, PVID 1, accept all)
 
 switch {
+  mac = "1c:2a:a3:1a:47:42"
+
   port "1" {
     pvid   = 1
     accept = "all"
