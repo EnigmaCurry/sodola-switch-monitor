@@ -502,10 +502,10 @@ fn parse_desired_state(env_file: &std::path::Path) -> Result<Option<DesiredState
 }
 
 fn dump_state(client: &SodolaClient, state_file: &std::path::Path) {
-    dump_state_ex(client, state_file, false, None);
+    dump_state_ex(client, state_file, false, false, None);
 }
 
-fn dump_state_ex(client: &SodolaClient, state_file: &std::path::Path, identity_mismatch: bool, mismatch_macs: Option<(&str, &str)>) {
+fn dump_state_ex(client: &SodolaClient, state_file: &std::path::Path, identity_mismatch: bool, identity_unverified: bool, mismatch_macs: Option<(&str, &str)>) {
     #[derive(Serialize)]
     struct SwitchDump {
         timestamp: u64,
@@ -516,6 +516,8 @@ fn dump_state_ex(client: &SodolaClient, state_file: &std::path::Path, identity_m
         pvid: Vec<sodola_switch_monitor::PortVlanSetting>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         identity_mismatch: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        identity_unverified: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         expected_mac: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -545,7 +547,7 @@ fn dump_state_ex(client: &SodolaClient, state_file: &std::path::Path, identity_m
         Some((e, a)) => (Some(e.to_string()), Some(a.to_string())),
         None => (None, None),
     };
-    let dump = SwitchDump { timestamp, info, stats, vlans, pvid, identity_mismatch, expected_mac, actual_mac };
+    let dump = SwitchDump { timestamp, info, stats, vlans, pvid, identity_mismatch, identity_unverified, expected_mac, actual_mac };
     let json = serde_json::to_string_pretty(&dump).unwrap();
     let tmp = state_file.with_extension("json.tmp");
     if let Err(e) = fs::write(&tmp, &json).and_then(|_| fs::rename(&tmp, state_file)) {
@@ -570,22 +572,29 @@ fn run_supervise_from_env(client: &mut SodolaClient, env_file: &std::path::Path,
 }
 
 fn run_supervise(client: &mut SodolaClient, desired: DesiredState, state_file: Option<&std::path::Path>, dry_run: bool, do_save: bool, expected_mac: Option<&str>) {
-    if let Some(expected) = expected_mac {
-        match client.info() {
-            Ok(info) => {
-                if !sodola_switch_monitor::macs_match(expected, &info.mac_address) {
-                    eprintln!("supervise: identity mismatch: expected MAC {} but got {} — wrong switch or address conflict, skipping",
-                        expected, info.mac_address);
-                    if let Some(path) = state_file {
-                        dump_state_ex(client, path, true, Some((expected, &info.mac_address)));
-                    }
-                    return;
-                }
+    use sodola_switch_monitor::{check_identity, IdentityCheck};
+    let info_result = if expected_mac.is_some() { Some(client.info()) } else { None };
+    let identity = check_identity(expected_mac, info_result.as_ref().unwrap_or(&Err(sodola_switch_monitor::SodolaError::NotAuthenticated)));
+    match identity {
+        IdentityCheck::Mismatch { ref expected, ref actual } => {
+            eprintln!("supervise: identity mismatch: expected MAC {} but got {} — wrong switch or address conflict, skipping",
+                expected, actual);
+            if let Some(path) = state_file {
+                dump_state_ex(client, path, true, false, Some((expected, actual)));
             }
-            Err(e) => {
-                eprintln!("supervise: warning: could not verify switch MAC (info failed: {}), proceeding", e);
+            return;
+        }
+        IdentityCheck::Unverified { ref error } => {
+            eprintln!("supervise: identity unverified: could not read switch MAC ({}) — skipping writes this interval", error);
+            if let Some(path) = state_file {
+                let expected = expected_mac.unwrap_or("");
+                dump_state_ex(client, path, false, true, Some((expected, "")));
+            }
+            if !dry_run {
+                return;
             }
         }
+        IdentityCheck::Verified | IdentityCheck::NoGuard => {}
     }
 
     let current_vlans = match client.vlans() {

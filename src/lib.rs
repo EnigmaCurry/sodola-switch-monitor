@@ -583,6 +583,36 @@ pub fn macs_match(a: &str, b: &str) -> bool {
     normalize_mac(a) == normalize_mac(b)
 }
 
+#[derive(Debug, PartialEq)]
+pub enum IdentityCheck {
+    NoGuard,
+    Verified,
+    Mismatch { expected: String, actual: String },
+    Unverified { error: String },
+}
+
+pub fn check_identity(expected_mac: Option<&str>, info_result: &Result<SwitchInfo, SodolaError>) -> IdentityCheck {
+    let expected = match expected_mac {
+        Some(m) => m,
+        None => return IdentityCheck::NoGuard,
+    };
+    match info_result {
+        Ok(info) => {
+            if macs_match(expected, &info.mac_address) {
+                IdentityCheck::Verified
+            } else {
+                IdentityCheck::Mismatch {
+                    expected: expected.to_string(),
+                    actual: info.mac_address.clone(),
+                }
+            }
+        }
+        Err(e) => IdentityCheck::Unverified {
+            error: e.to_string(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -699,6 +729,51 @@ mod tests {
         assert!(!ports[1].link_up);
         assert!(!ports[2].link_up);
         assert_eq!(ports[2].port_type, PortType::Fiber);
+    }
+
+    #[test]
+    fn test_check_identity_no_guard() {
+        let info = Ok(SwitchInfo {
+            device_type: "SL-SWTGW218AS".into(), mac_address: "1C:2A:A3:1A:47:42".into(),
+            ip_address: "192.168.2.3".into(), netmask: "255.255.255.0".into(),
+            gateway: "192.168.2.254".into(), firmware_version: "V1.9".into(),
+            firmware_date: "Jan 03 2024".into(), hardware_version: "V1.1".into(),
+        });
+        assert_eq!(check_identity(None, &info), IdentityCheck::NoGuard);
+    }
+
+    #[test]
+    fn test_check_identity_verified() {
+        let info = Ok(SwitchInfo {
+            device_type: "SL-SWTGW218AS".into(), mac_address: "1C:2A:A3:1A:47:42".into(),
+            ip_address: "192.168.2.3".into(), netmask: "255.255.255.0".into(),
+            gateway: "192.168.2.254".into(), firmware_version: "V1.9".into(),
+            firmware_date: "Jan 03 2024".into(), hardware_version: "V1.1".into(),
+        });
+        assert_eq!(check_identity(Some("1c:2a:a3:1a:47:42"), &info), IdentityCheck::Verified);
+    }
+
+    #[test]
+    fn test_check_identity_mismatch() {
+        let info = Ok(SwitchInfo {
+            device_type: "SL-SWTGW218AS".into(), mac_address: "1C:2A:A3:1A:47:06".into(),
+            ip_address: "192.168.2.4".into(), netmask: "255.255.255.0".into(),
+            gateway: "192.168.2.254".into(), firmware_version: "V0.6".into(),
+            firmware_date: "Jul 18 2023".into(), hardware_version: "V1.1".into(),
+        });
+        let result = check_identity(Some("1c:2a:a3:1a:47:42"), &info);
+        assert!(matches!(result, IdentityCheck::Mismatch { .. }));
+        if let IdentityCheck::Mismatch { expected, actual } = result {
+            assert_eq!(expected, "1c:2a:a3:1a:47:42");
+            assert_eq!(actual, "1C:2A:A3:1A:47:06");
+        }
+    }
+
+    #[test]
+    fn test_check_identity_unverified() {
+        let info: Result<SwitchInfo, SodolaError> = Err(SodolaError::Http("connection refused".into()));
+        let result = check_identity(Some("1c:2a:a3:1a:47:42"), &info);
+        assert!(matches!(result, IdentityCheck::Unverified { .. }));
     }
 
     #[test]
