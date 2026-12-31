@@ -7,42 +7,42 @@ switch {
 
   port "1" {
     pvid   = 10
-    accept = "all"
+    accept = "untag-only"
     vlans { untagged = [10] }
   }
   port "2" {
     pvid   = 10
-    accept = "all"
+    accept = "untag-only"
     vlans { untagged = [10] }
   }
   port "3" {
     pvid   = 10
-    accept = "all"
+    accept = "untag-only"
     vlans { untagged = [10] }
   }
   port "4" {
     pvid   = 10
-    accept = "all"
+    accept = "untag-only"
     vlans { untagged = [10] }
   }
   port "5" {
     pvid   = 10
-    accept = "all"
+    accept = "untag-only"
     vlans { untagged = [10] }
   }
   port "6" {
     pvid   = 10
-    accept = "all"
+    accept = "untag-only"
     vlans { untagged = [10] }
   }
   port "7" {
     pvid   = 10
-    accept = "all"
+    accept = "untag-only"
     vlans { untagged = [10] }
   }
   port "8" {
     pvid   = 10
-    accept = "all"
+    accept = "untag-only"
     vlans { untagged = [10] }
   }
   port "9" {
