@@ -13,8 +13,8 @@ writes to the switch.
 
 | Instance | Address | MAC | Firmware | State |
 |----------|---------|-----|----------|-------|
-| `nogn-1` | `192.168.2.3` | `1c:2a:a3:1a:47:42` | V1.9 | Segmented (VLAN 1 mgmt tagged, VLAN 10 lan), saved |
-| `nogn-2` | `192.168.2.4` | `1c:2a:a3:1a:47:06` | V0.6 | Segmented (VLAN 1 mgmt tagged port 9, VLAN 10 lan), saved |
+| `nogn-1` | `192.168.2.3` | `1c:2a:a3:1a:47:42` | V1.9 | Segmented (VLAN 1 mgmt tagged, VLAN 10 lan, untag-only on access ports), saved |
+| `nogn-2` | `192.168.2.4` | `1c:2a:a3:1a:47:06` | V0.6 | Segmented (VLAN 1 mgmt tagged port 9, VLAN 10 lan, untag-only on access ports), saved |
 
 Both are connected via port 9 (SFP+). They shipped with the same factory
 IP (`192.168.2.1`) and have been moved to their own addresses.
@@ -245,9 +245,9 @@ through its `end0.1` VLAN sub-interface.
 | | VLAN 1 (management) | VLAN 10 "lan" | PVID | Accept |
 |-|---------------------|---------------|------|--------|
 | **nogn-1 port 1** (m2mini) | Tagged | Untagged | 10 | All |
-| **nogn-1 ports 2-8** | Not member | Untagged | 10 | All |
+| **nogn-1 ports 2-8** | Not member | Untagged | 10 | Untag-only |
 | **nogn-1 port 9** (SFP+ to nogn-2) | Tagged | Tagged | 1 | Tag-only |
-| **nogn-2 ports 1-8** | Not member | Untagged | 10 | All |
+| **nogn-2 ports 1-8** | Not member | Untagged | 10 | Untag-only |
 | **nogn-2 port 9** (SFP+ to nogn-1) | Tagged | Tagged | 1 | Tag-only |
 
 m2mini: `192.168.2.2/24` on `end0.1` (VLAN 1 on `end0`), persistent in
@@ -261,27 +261,38 @@ LAN and management. LAN is untagged (PVID 10) for zero-configuration
 devices. Management is tagged (VLAN 1 on `end0.1`).
 
 **What it gives:** management and LAN traffic are separated at layer 2;
-m2mini reaches the switches only through its VLAN 1 sub-interface; a
-future management-VLAN-aware switch setting could restrict the web UI to
-VLAN 1 traffic only; and the layout is a base for further segmentation
-(work, IoT, etc.).
+m2mini reaches the switches only through its VLAN 1 sub-interface;
+untag-only on access ports stops a device on those ports from sending its
+own VLAN-tagged frames (a device cannot inject tagged VLAN 1 frames to
+reach management that way — confirmed from m6mini on an access port:
+tagged VLAN 1 traffic got no connection, while untagged traffic reached
+the switches); and the layout is a base for further segmentation (work,
+IoT, etc.).
 
 **What it does not give:** the switch CPU listens in every VLAN. Both
-switches' web UIs (TCP 80) still answer untagged traffic from any device
-with a 192.168.2.x address on the LAN. The earlier test that appeared to
-show management isolated was an artefact of m2mini's `arp_ignore=1`
-while `192.168.2.2` was only on `end0.1` — m2mini would not answer the
+switches' web UIs (TCP 80) still answer **untagged** traffic from any
+device with a 192.168.2.x address on the LAN — untag-only does not stop
+untagged access to management. Confirmed from m2mini on nogn-1 port 1
+and from m6mini on an ordinary access port (HTTP 200 from both switches
+using an untagged spare address). The earlier test that appeared to show
+management isolated was an artefact of m2mini's `arp_ignore=1` while
+`192.168.2.2` was only on `end0.1` — m2mini would not answer the
 switch's ARP on `end0`, but the switch itself was reachable.
 
 **The admin password is the real protection.** Until the switches support
 a management-VLAN setting (if they do), anyone on the management subnet
-who knows the password can administer them from any VLAN.
+who knows the password can administer them from any port with an
+untagged frame.
 
-**Testing limits:** the untagged-reachability finding was tested from
-m2mini on nogn-1 port 1 only (confirmed a second time on 2026-12-31 with
-a spare address `192.168.2.5` on `end0`: HTTP 200 from both switches),
-not from another device or port. `--rollback` has never been run live.
-The updated `install.sh` address logic has not been run as root.
+**Testing limits:** untagged management access was confirmed from m2mini
+on nogn-1 port 1 (spare `192.168.2.5` on `end0`: HTTP 200 from both
+switches) and from m6mini on an ordinary access port (spare
+`192.168.2.6` on `end0`: HTTP 200 from both switches, 2026-12-31 after
+the untag-only change). Tagged VLAN 1 traffic from m6mini on that access
+port got no connection — it is not known whether by untag-only or by
+VLAN membership, since it was not tried before the change.
+`--rollback` has never been run live. The updated `install.sh` address
+logic has not been run as root.
 
 ### Cutover procedure
 
@@ -308,21 +319,25 @@ The cutover proceeds in phases, each verifiable before the next:
 3. **Phase 3** (PVID change): Set PVIDs to 10 on nogn-1 ports 1-8.
    Gateway tested; PVIDs reverted on failure.
 4. **Phase 4** (tagged-only): Set VLAN 1 to tagged-only on nogn-1
-   ports 1,9. Then removes all asymmetric helpers and verifies pure
-   symmetric tagged management on both switches.
+   ports 1,9. Verifies management still reachable.
+5. **Phase 5** (untag-only): Set accepted frame type to untag-only on
+   access ports (nogn-1 ports 2-8, nogn-2 ports 1-8). Port 1 on nogn-1
+   stays All because m2mini sends tagged VLAN 1 frames there. Then
+   removes all asymmetric helpers and verifies pure symmetric tagged
+   management on both switches.
 
 Cleanup is state-aware: if the script exits while m2mini is in asymmetric
 mode, it reads nogn-1's state to decide whether to roll back (factory/phase2),
-revert PVIDs first (phase3), keep m2mini tagged (target), or advise a power
-cycle (unreachable). The script can be re-run safely: it detects which phases
-are already done and resumes from the right point. It never saves to flash
-(use `--save` separately).
+revert PVIDs first (phase3), keep m2mini tagged (phase4/target), or advise a
+power cycle (unreachable). The script can be re-run safely: it detects which
+phases are already done and resumes from the right point. It never saves to
+flash (use `--save` separately).
 
 ### Recovery
 
 | Situation | Recovery |
 |-----------|----------|
-| Power cycle (segmentation saved) | Both switches return to the saved segmented state (VLAN 1 tagged, VLAN 10 lan) at their saved IPs and passwords. m2mini's `end0-vlan1-mgmt` connection comes up on boot — management works immediately |
+| Power cycle (segmentation saved) | Both switches return to the saved segmented state (VLAN 1 tagged, VLAN 10 lan, untag-only on access ports) at their saved IPs and passwords. m2mini's `end0-vlan1-mgmt` connection comes up on boot — management works immediately |
 | Factory reset | Factory-reset button on each switch, then re-configure IPs at `192.168.2.3`/`.4` and re-run the cutover |
 | m2mini only | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` |
 | Full rollback | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` (reverses nogn-1 + m2mini; leaves VLAN 10; does not touch nogn-2) |
