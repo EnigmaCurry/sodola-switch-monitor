@@ -44,14 +44,22 @@ impl SodolaClient {
     }
 
     /// Log in with username and password.
-    /// Computes the MD5 token, POSTs to `/login.cgi`, and verifies the session
-    /// with a follow-up GET to `/info.cgi`.
+    /// Computes the MD5 token, POSTs to `/login.cgi`, then verifies the session
+    /// with a follow-up GET to `/info.cgi`. The POST body is not authoritative
+    /// (we have no capture of a successful login response), so the verdict comes
+    /// entirely from the verification GET: a redirect to `/login.cgi` means the
+    /// switch rejected the credentials; a real info page means success.
     pub fn login(&mut self, username: &str, password: &str) -> Result<(), SodolaError> {
         let token = Self::auth_token(username, password);
         let url = format!("{}/login.cgi", self.base_url);
 
-        let resp = self
-            .agent
+        // POST body from wrong password on both V1.9 and V0.6:
+        //   <script type="text/javascript">
+        //   window.top.location.replace("/");
+        //   </script>
+        // We do NOT use the POST body for the verdict — a CGI redirecting to "/"
+        // on success is plausible, and we have no capture of a successful POST.
+        self.agent
             .post(&url)
             .set("Cookie", &format!("admin={}", token))
             .send_form(&[
@@ -62,14 +70,11 @@ impl SodolaClient {
             ])
             .map_err(|e| SodolaError::Http(e.to_string()))?;
 
-        let body = resp.into_string().map_err(|e| SodolaError::Http(e.to_string()))?;
-
-        Self::check_login_response(&body)?;
-
+        // Verify: GET /info.cgi with the computed token. This is the same
+        // request the monitoring service makes every 60 s, so it is proven safe.
+        // A redirect to /login.cgi means the switch rejected the credentials;
+        // a real info page means success.
         self.auth_cookie = Some(token.clone());
-
-        // Verify: a GET to /info.cgi with the token must not redirect to login.
-        // This catches any other form of rejected session the POST check missed.
         let verify_url = format!("{}/info.cgi", self.base_url);
         let verify_resp = self
             .agent
@@ -77,10 +82,12 @@ impl SodolaClient {
             .set("Cookie", &format!("admin={}", token))
             .call()
             .map_err(|e| SodolaError::Http(e.to_string()))?;
-        let verify_body = verify_resp.into_string().map_err(|e| SodolaError::Http(e.to_string()))?;
-        if verify_body.contains("location.replace(\"/login.cgi\")") {
+        let verify_body = verify_resp
+            .into_string()
+            .map_err(|e| SodolaError::Http(e.to_string()))?;
+        if let Err(e) = Self::verify_login_session(&verify_body) {
             self.auth_cookie = None;
-            return Err(SodolaError::BadCredentials);
+            return Err(e);
         }
 
         Ok(())
@@ -119,13 +126,11 @@ impl SodolaClient {
         Ok(())
     }
 
-    /// Check whether a login.cgi response indicates bad credentials.
-    /// Both V1.9 and V0.6 return `location.replace("/")` on wrong password,
-    /// and `location.replace("/login.cgi")` for expired/missing sessions.
-    pub fn check_login_response(body: &str) -> Result<(), SodolaError> {
-        if body.contains("location.replace(\"/\")") {
-            return Err(SodolaError::BadCredentials);
-        }
+    /// Check whether an info.cgi response indicates a valid session.
+    /// A redirect to `/login.cgi` means the switch rejected the credentials
+    /// (captured on both V1.9 and V0.6). Any other body (a real info page)
+    /// means success.
+    pub fn verify_login_session(body: &str) -> Result<(), SodolaError> {
         if body.contains("location.replace(\"/login.cgi\")") {
             return Err(SodolaError::BadCredentials);
         }
@@ -814,78 +819,61 @@ mod tests {
     }
 
     #[test]
-    fn test_check_login_response_bad_credentials_v19() {
-        // Captured from V1.9 switch (192.168.2.3) with wrong password
+    fn test_verify_login_session_bad_credentials() {
+        // Captured from both V1.9 and V0.6: info.cgi with an invalid token
+        // returns this redirect page, proving the credentials were rejected.
         let body = r#"<html>
 
 <head>
 <title>SL-SWTGW218AS</title>
 </head>
 
-<body>
-<script type="text/javascript">
-window.top.location.replace("/");
-</script>
-</body>
-</html>
-"#;
-        let result = SodolaClient::check_login_response(body);
-        assert!(matches!(result, Err(SodolaError::BadCredentials)));
-    }
-
-    #[test]
-    fn test_check_login_response_bad_credentials_v06() {
-        // Captured from V0.6 switch (192.168.2.4) with wrong password —
-        // identical to V1.9 response
-        let body = r#"<html>
-
-<head>
-<title>SL-SWTGW218AS</title>
-</head>
-
-<body>
-<script type="text/javascript">
-window.top.location.replace("/");
-</script>
-</body>
-</html>
-"#;
-        let result = SodolaClient::check_login_response(body);
-        assert!(matches!(result, Err(SodolaError::BadCredentials)));
-    }
-
-    #[test]
-    fn test_check_login_response_session_redirect() {
-        // The login-page redirect also counts as bad credentials when
-        // it appears in a login.cgi response
-        let body = r#"<html>
-<head><title>SL-SWTGW218AS</title></head>
 <body>
 <script type="text/javascript">
 window.top.location.replace("/login.cgi");
 </script>
 </body>
-</html>"#;
-        let result = SodolaClient::check_login_response(body);
+</html>
+"#;
+        let result = SodolaClient::verify_login_session(body);
         assert!(matches!(result, Err(SodolaError::BadCredentials)));
     }
 
     #[test]
-    fn test_check_login_response_success() {
-        // A successful login returns different content (the main page frame).
-        // We don't have a live capture of this, but it must NOT contain
-        // either redirect pattern.
-        let body = r#"<html>
-<head><title>SL-SWTGW218AS</title></head>
-<frameset rows="80,*" border="0">
-<frame src="/top.cgi" name="topFrame" scrolling="no">
-<frameset cols="180,*" border="0">
-<frame src="/menu.cgi" name="menuFrame">
-<frame src="/info.cgi" name="mainFrame">
-</frameset>
-</frameset>
-</html>"#;
-        let result = SodolaClient::check_login_response(body);
+    fn test_verify_login_session_success_v19() {
+        // Real captured V1.9 info.cgi page — a successful session returns this.
+        let body = r#"<html><head><title>System Information</title></head><body><center>
+<fieldset><legend>System Info</legend><br>
+<table>
+  <tr><th style="width:150px;">Device Model</th><td style="width:250px;">SL-SWTGW218AS</td></tr>
+  <tr><th>MAC Address</th><td>1C:2A:A3:1A:47:42</td></tr>
+  <tr><th>IP Address</th><td>192.168.2.1</td></tr>
+  <tr><th>Netmask</th><td>255.255.255.0</td></tr>
+  <tr><th>Gateway</th><td>192.168.2.254</td></tr>
+  <tr><th>Firmware Version</th><td>V1.9</td></tr>
+  <tr><th>Firmware Date</th><td>Jan 03 2024</td></tr>
+  <tr><th>Hardware Version</th><td>V1.1</td></tr>
+</table></fieldset></center></body></html>"#;
+        let result = SodolaClient::verify_login_session(body);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_verify_login_session_success_v06() {
+        // Real captured V0.6 info.cgi page — a successful session returns this.
+        let body = r#"<html><head><title>System Information</title></head><body><center>
+<fieldset><legend>System Info</legend><br>
+<table border="1">
+  <tr><th width="150">Device Type</th><td align="left" style="width:250px;">SL-SWTGW218AS</td align="center"></tr>
+  <tr><th>MAC Address</th><td align="left" style="width:250px;">1C:2A:A3:1A:47:06</td align="center"></tr>
+  <tr><th>IP Address</th><td align="left" style="width:250px;">192.168.2.1</td align="center"></tr>
+  <tr><th>Netmask</th><td align="left" style="width:250px;">255.255.255.0</td align="center"></tr>
+  <tr><th>Gateway</th><td align="left" style="width:250px;">192.168.2.254</td align="center"></tr>
+  <tr><th>Firmware Version</th><td align="left" style="width:250px;">V0.6</td align="center"></tr>
+  <tr><th>Firmware Date</th><td align="left" style="width:250px;">Jul 18 2023</td align="center"></tr>
+  <tr><th>Hardware Version</th><td align="left" style="width:250px;">V1.1</td align="center"></tr>
+</table></fieldset></center></body></html>"#;
+        let result = SodolaClient::verify_login_session(body);
         assert!(result.is_ok());
     }
 
