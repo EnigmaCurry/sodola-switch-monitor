@@ -4,8 +4,11 @@ set -euo pipefail
 # --- Configuration -----------------------------------------------------------
 IFACE=end0
 MGMT_ADDR=192.168.2.2/24
-INSTANCES=(sw-factory sw-vlan)
-declare -A INSTANCE_IPS=([sw-factory]=192.168.2.3 [sw-vlan]=192.168.2.4)
+INSTANCES=(nogn-1 nogn-2)
+declare -A INSTANCE_IPS=([nogn-1]=192.168.2.3 [nogn-2]=192.168.2.4)
+
+# Migration: old instance names -> new instance names
+declare -A MIGRATE_MAP=([sw-factory]=nogn-1 [sw-vlan]=nogn-2)
 
 # --- Resolve source directory from the script's own location -----------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,10 +38,10 @@ fi
 SOURCE_FILES=(
     "$SCRIPT_DIR/sodola-switch-monitor@.service"
     "$SCRIPT_DIR/sodola-switch-monitor.sysusers"
-    "$SCRIPT_DIR/sw-factory.hcl"
-    "$SCRIPT_DIR/sw-factory.env"
-    "$SCRIPT_DIR/sw-vlan.hcl"
-    "$SCRIPT_DIR/sw-vlan.env"
+    "$SCRIPT_DIR/nogn-1.hcl"
+    "$SCRIPT_DIR/nogn-1.env"
+    "$SCRIPT_DIR/nogn-2.hcl"
+    "$SCRIPT_DIR/nogn-2.env"
 )
 for f in "${SOURCE_FILES[@]}"; do
     if [[ ! -f "$f" ]]; then
@@ -61,6 +64,51 @@ if [[ -z "$CONN" ]]; then
 fi
 echo "    NM connection: $CONN"
 
+# --- Migrate old instance names ----------------------------------------------
+step "Migrating old instance names (if any)"
+for old_name in "${!MIGRATE_MAP[@]}"; do
+    new_name="${MIGRATE_MAP[$old_name]}"
+    unit="sodola-switch-monitor@${old_name}"
+
+    # Stop and disable the old instance (tolerate not-found)
+    if systemctl is-enabled "$unit" &>/dev/null || systemctl is-active "$unit" &>/dev/null; then
+        echo "    Stopping old instance: $old_name"
+        systemctl disable --now "$unit" 2>/dev/null || true
+    fi
+
+    # Remove old drop-in directory
+    old_dropin="/etc/systemd/system/sodola-switch-monitor@${old_name}.service.d"
+    if [[ -d "$old_dropin" ]]; then
+        echo "    Removing old drop-in: $old_dropin"
+        rm -rf "$old_dropin"
+    fi
+
+    # Carry env file: if old exists and new does not, move it (preserves changed password)
+    old_env="/etc/sodola-switch-monitor/${old_name}.env"
+    new_env="/etc/sodola-switch-monitor/${new_name}.env"
+    if [[ -f "$old_env" ]] && [[ ! -f "$new_env" ]]; then
+        echo "    Carrying env file: $old_name.env -> $new_name.env"
+        mv "$old_env" "$new_env"
+    elif [[ -f "$old_env" ]]; then
+        echo "    Removing old env file: $old_name.env (new already exists)"
+        rm -f "$old_env"
+    fi
+
+    # Remove old HCL config
+    old_hcl="/etc/sodola-switch-monitor/${old_name}.hcl"
+    if [[ -f "$old_hcl" ]]; then
+        echo "    Removing old HCL: $old_name.hcl"
+        rm -f "$old_hcl"
+    fi
+
+    # Remove stale state file
+    old_state="/run/sodola-switch-monitor/${old_name}.json"
+    if [[ -f "$old_state" ]]; then
+        echo "    Removing stale state file: $old_state"
+        rm -f "$old_state"
+    fi
+done
+
 # --- Install files -----------------------------------------------------------
 step "Installing binary to /usr/local/bin"
 install -m 755 "$BINARY" /usr/local/bin/sodola-switch-monitor
@@ -73,8 +121,9 @@ step "Creating /etc/sodola-switch-monitor"
 install -d -m 755 /etc/sodola-switch-monitor
 
 step "Installing HCL configs"
-install -m 644 "$SCRIPT_DIR/sw-factory.hcl" /etc/sodola-switch-monitor/
-install -m 644 "$SCRIPT_DIR/sw-vlan.hcl" /etc/sodola-switch-monitor/
+for inst in "${INSTANCES[@]}"; do
+    install -m 644 "$SCRIPT_DIR/${inst}.hcl" /etc/sodola-switch-monitor/
+done
 
 step "Installing env files (credentials)"
 for inst in "${INSTANCES[@]}"; do
@@ -158,6 +207,12 @@ for inst in "${INSTANCES[@]}"; do
     fi
     if [[ "$state" != "active" ]]; then
         ALL_OK=false
+    fi
+
+    # Check if the switch is not yet reachable (login failed in journal)
+    RECENT="$(journalctl -u "$unit" -n 3 --no-pager 2>/dev/null)"
+    if grep -q "login failed" <<< "$RECENT"; then
+        echo "    NOTE: $inst cannot reach its switch yet — the daemon will keep retrying"
     fi
 done
 

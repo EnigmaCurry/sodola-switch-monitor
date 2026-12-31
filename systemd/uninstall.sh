@@ -8,16 +8,17 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-INSTANCES=(sw-factory sw-vlan)
+# Current and legacy instance names
+ALL_INSTANCES=(nogn-1 nogn-2 sw-factory sw-vlan)
 
 step "Disabling and stopping instances"
-for inst in "${INSTANCES[@]}"; do
+for inst in "${ALL_INSTANCES[@]}"; do
     systemctl disable --now "sodola-switch-monitor@${inst}" 2>/dev/null || true
 done
 
 step "Removing unit and drop-in directories"
 rm -f /etc/systemd/system/sodola-switch-monitor@.service
-for inst in "${INSTANCES[@]}"; do
+for inst in "${ALL_INSTANCES[@]}"; do
     rm -rf "/etc/systemd/system/sodola-switch-monitor@${inst}.service.d"
 done
 systemctl daemon-reload
@@ -30,6 +31,10 @@ rm -f /usr/local/bin/sodola-switch-monitor
 
 step "Removing sysusers file"
 rm -f /etc/sysusers.d/sodola-switch-monitor.conf
+
+step "Removing stale state files"
+rm -f /run/sodola-switch-monitor/nogn-1.json /run/sodola-switch-monitor/nogn-2.json
+rm -f /run/sodola-switch-monitor/sw-factory.json /run/sodola-switch-monitor/sw-vlan.json
 
 echo ""
 echo "Done. The 'sodola' user and the management address are left in place."

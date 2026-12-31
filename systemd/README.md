@@ -1,7 +1,7 @@
 # systemd service for sodola-switch-monitor
 
 Template service that monitors two Sodola SL-SWTGW218AS switches.
-Each instance (`sw-factory`, `sw-vlan`) has its own HCL config, env file,
+Each instance (`nogn-1`, `nogn-2`) has its own HCL config, env file,
 and state snapshot.
 
 The service runs in **monitor-only** (`--dry-run`) mode by default: it
@@ -11,10 +11,10 @@ writes to the switch.
 
 ## The switches
 
-| Instance | Address | MAC | Firmware | Role |
-|----------|---------|-----|----------|------|
-| `sw-factory` | `192.168.2.3` | `1c:2a:a3:1a:47:42` | V1.9 | Factory defaults (VLAN 1 only) |
-| `sw-vlan` | `192.168.2.4` | `1c:2a:a3:1a:47:06` | V0.6 | VLANs 10 lan, 11 work, 12 apps, 13 iot; port 9 tagged trunk |
+| Instance | Address | MAC | Firmware | State |
+|----------|---------|-----|----------|-------|
+| `nogn-1` | `192.168.2.3` | `1c:2a:a3:1a:47:42` | V1.9 | Factory defaults (VLAN 1 only) |
+| `nogn-2` | `192.168.2.4` | `1c:2a:a3:1a:47:06` | V0.6 | Factory defaults (VLAN 1 only) |
 
 Both are connected via port 9 (SFP+). They shipped with the same factory
 IP (`192.168.2.1`) and have been moved to their own addresses.
@@ -42,7 +42,7 @@ The comparison ignores case and separators: `1C:2A:A3:1A:47:42`,
 
 ## Firmware differences
 
-The V0.6 switch (`sw-vlan`) uses "Device Type" in its info page instead of
+The V0.6 switch (`nogn-2`) uses "Device Type" in its info page instead of
 "Device Model" (V1.9). The parser handles both. If other firmware-dependent
 quirks appear, check which switch answered by its MAC in the state file.
 
@@ -81,6 +81,9 @@ sudo systemd/install.sh
 ```
 
 The script:
+- Migrates from old instance names (`sw-factory`, `sw-vlan`) if present:
+  stops them, carries env files to the new names (preserving changed
+  passwords), and removes their drop-ins and state files
 - Installs the binary to `/usr/local/bin/`
 - Creates the `sodola` system user
 - Copies HCL configs and env files to `/etc/sodola-switch-monitor/`
@@ -108,27 +111,27 @@ sudo systemd-sysusers
 sudo install -d -m 755 /etc/sodola-switch-monitor
 
 # 4. Install HCL configs
-sudo install -m 644 /var/tmp/sodola-service/systemd/sw-factory.hcl /etc/sodola-switch-monitor/
-sudo install -m 644 /var/tmp/sodola-service/systemd/sw-vlan.hcl /etc/sodola-switch-monitor/
+sudo install -m 644 /var/tmp/sodola-service/systemd/nogn-1.hcl /etc/sodola-switch-monitor/
+sudo install -m 644 /var/tmp/sodola-service/systemd/nogn-2.hcl /etc/sodola-switch-monitor/
 
 # 5. Create env files with credentials and expected MACs
-sudo install -m 640 -o root -g sodola /var/tmp/sodola-service/systemd/sw-factory.env /etc/sodola-switch-monitor/
-sudo install -m 640 -o root -g sodola /var/tmp/sodola-service/systemd/sw-vlan.env /etc/sodola-switch-monitor/
+sudo install -m 640 -o root -g sodola /var/tmp/sodola-service/systemd/nogn-1.env /etc/sodola-switch-monitor/
+sudo install -m 640 -o root -g sodola /var/tmp/sodola-service/systemd/nogn-2.env /etc/sodola-switch-monitor/
 
 # 6. Install the unit
 sudo install -m 644 /var/tmp/sodola-service/systemd/sodola-switch-monitor@.service /etc/systemd/system/
 
 # 7. Lock each instance to its switch's IP (recommended)
-sudo mkdir -p /etc/systemd/system/sodola-switch-monitor@sw-factory.service.d
-sudo tee /etc/systemd/system/sodola-switch-monitor@sw-factory.service.d/10-network.conf > /dev/null <<'EOF'
+sudo mkdir -p /etc/systemd/system/sodola-switch-monitor@nogn-1.service.d
+sudo tee /etc/systemd/system/sodola-switch-monitor@nogn-1.service.d/10-network.conf > /dev/null <<'EOF'
 [Service]
 IPAddressDeny=any
 IPAddressAllow=192.168.2.3
 IPAddressAllow=localhost
 EOF
 
-sudo mkdir -p /etc/systemd/system/sodola-switch-monitor@sw-vlan.service.d
-sudo tee /etc/systemd/system/sodola-switch-monitor@sw-vlan.service.d/10-network.conf > /dev/null <<'EOF'
+sudo mkdir -p /etc/systemd/system/sodola-switch-monitor@nogn-2.service.d
+sudo tee /etc/systemd/system/sodola-switch-monitor@nogn-2.service.d/10-network.conf > /dev/null <<'EOF'
 [Service]
 IPAddressDeny=any
 IPAddressAllow=192.168.2.4
@@ -137,7 +140,7 @@ EOF
 
 # 8. Start both instances
 sudo systemctl daemon-reload
-sudo systemctl enable --now sodola-switch-monitor@sw-factory sodola-switch-monitor@sw-vlan
+sudo systemctl enable --now sodola-switch-monitor@nogn-1 sodola-switch-monitor@nogn-2
 ```
 
 </details>
@@ -145,14 +148,15 @@ sudo systemctl enable --now sodola-switch-monitor@sw-factory sodola-switch-monit
 ## Check
 
 ```bash
-systemctl status sodola-switch-monitor@sw-factory sodola-switch-monitor@sw-vlan
+systemctl status sodola-switch-monitor@nogn-1 sodola-switch-monitor@nogn-2
 journalctl -u 'sodola-switch-monitor@*' -f
-jq . /run/sodola-switch-monitor/sw-factory.json
-jq . /run/sodola-switch-monitor/sw-vlan.json
+jq . /run/sodola-switch-monitor/nogn-1.json
+jq . /run/sodola-switch-monitor/nogn-2.json
 ```
 
-`sw-factory` should show `supervise: OK — 1 VLANs [1:]` every 60 seconds.
-`sw-vlan` should show `supervise: OK — 5 VLANs [1:, 10:lan, 11:work, 12:apps, 13:iot]`.
+Both should show `supervise: OK — 1 VLANs [1:]` every 60 seconds (factory
+defaults). Once a switch is configured with VLANs, update its HCL file and
+restart its instance.
 
 If the MAC identity guard detects the wrong switch or cannot verify, the
 journal logs a clear message and skips that interval.
@@ -163,7 +167,8 @@ journal logs a clear message and skips that interval.
 sudo systemd/uninstall.sh
 ```
 
-This stops and disables both instances, removes the unit, drop-in dirs,
+This stops and disables both instances (including the old `sw-factory` /
+`sw-vlan` names if still present), removes the unit, drop-in dirs,
 config directory, binary, and sysusers file. It leaves the `sodola` user
 and the management address in place, printing manual commands for those.
 
@@ -171,10 +176,10 @@ and the management address in place, printing manual commands for those.
 <summary>Manual removal steps (reference)</summary>
 
 ```bash
-sudo systemctl disable --now sodola-switch-monitor@sw-factory sodola-switch-monitor@sw-vlan
+sudo systemctl disable --now sodola-switch-monitor@nogn-1 sodola-switch-monitor@nogn-2
 sudo rm /etc/systemd/system/sodola-switch-monitor@.service
-sudo rm -rf /etc/systemd/system/sodola-switch-monitor@sw-factory.service.d
-sudo rm -rf /etc/systemd/system/sodola-switch-monitor@sw-vlan.service.d
+sudo rm -rf /etc/systemd/system/sodola-switch-monitor@nogn-1.service.d
+sudo rm -rf /etc/systemd/system/sodola-switch-monitor@nogn-2.service.d
 sudo systemctl daemon-reload
 sudo rm -rf /etc/sodola-switch-monitor
 sudo rm /usr/local/bin/sodola-switch-monitor
@@ -193,8 +198,8 @@ network. Triple-check the config before removing `--dry-run`.
 
 1. Create a drop-in that removes `--dry-run` from `ExecStart`:
    ```bash
-   sudo mkdir -p /etc/systemd/system/sodola-switch-monitor@sw-factory.service.d
-   sudo tee /etc/systemd/system/sodola-switch-monitor@sw-factory.service.d/20-enforce.conf > /dev/null <<'EOF'
+   sudo mkdir -p /etc/systemd/system/sodola-switch-monitor@nogn-1.service.d
+   sudo tee /etc/systemd/system/sodola-switch-monitor@nogn-1.service.d/20-enforce.conf > /dev/null <<'EOF'
    [Service]
    ExecStart=
    ExecStart=/usr/local/bin/sodola-switch-monitor supervise \
@@ -204,7 +209,7 @@ network. Triple-check the config before removing `--dry-run`.
    EOF
    ```
 2. Add `--save` to `ExecStart` if changes should be persisted to flash.
-3. `sudo systemctl daemon-reload && sudo systemctl restart sodola-switch-monitor@sw-factory`
+3. `sudo systemctl daemon-reload && sudo systemctl restart sodola-switch-monitor@nogn-1`
 
 ## Adding a future switch
 
@@ -230,3 +235,10 @@ MACs unpredictably. A `supervise` interval could talk to either switch, and
 an enforcing run on the wrong one would have applied the wrong VLAN layout.
 The MAC identity guard was added for this reason. They were moved to .3 and
 .4 on 2026-12-30.
+
+`nogn-2` (1c:2a:a3:1a:47:06, V0.6) had VLANs 10 lan, 11 work, 12 apps,
+13 iot with port 9 as a tagged trunk from an earlier setup. It was
+factory-reset on 2026-12-30; a backup of its old config is in
+`~/.local/state/sodola-switch-monitor/`. The instances were originally
+named `sw-factory` and `sw-vlan`; renamed to `nogn-1` and `nogn-2` on
+2026-12-30 after both reached factory config.

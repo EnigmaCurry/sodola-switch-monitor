@@ -1,4 +1,4 @@
-# sw-factory: Sodola SL-SWTGW218AS at 192.168.2.3
+# nogn-1: Sodola SL-SWTGW218AS at 192.168.2.3
 # MAC 1c:2a:a3:1a:47:42, firmware V1.9
 # Factory-state baseline (VLAN 1 only, all ports untagged, PVID 1, accept all)
 
