@@ -227,6 +227,88 @@ A new switch on 192.168.2.0/24 needs:
 4. An IPAddressAllow drop-in for the instance.
 5. `sudo systemctl enable --now sodola-switch-monitor@<name>`.
 
+## Management segmentation
+
+After the cutover (`cutover-mgmt-vlan.sh`), management traffic (VLAN 1)
+is separated from LAN traffic (VLAN 10) on both switches. Only m2mini's
+port (nogn-1 port 1) carries management, and only as tagged frames on
+the `end0.1` VLAN sub-interface.
+
+### Target state
+
+| | VLAN 1 (management) | VLAN 10 "lan" | PVID | Accept |
+|-|---------------------|---------------|------|--------|
+| **nogn-1 port 1** (m2mini) | Tagged | Untagged | 10 | All |
+| **nogn-1 ports 2-8** | Not member | Untagged | 10 | All |
+| **nogn-1 port 9** (SFP+ to nogn-2) | Tagged | Tagged | 1 | Tag-only |
+| **nogn-2 ports 1-8** | Not member | Untagged | 10 | All |
+| **nogn-2 port 9** (SFP+ to nogn-1) | Tagged | Tagged | 1 | Tag-only |
+
+m2mini: `192.168.2.2/24` on `end0.1` (VLAN 1 on `end0`), persistent in
+NetworkManager as the `end0-vlan1-mgmt` connection. No `192.168.2.x` on
+`end0` itself.
+
+### Why port 1 carries management tagged
+
+Port 1 is the only port where m2mini is connected, so it must carry both
+LAN and management. LAN is untagged (PVID 10) for zero-configuration
+devices. Management is tagged so that devices on the LAN cannot reach
+the switches' web UIs — only a machine with a VLAN 1 sub-interface can.
+
+**Limitation:** anything running as root on m2mini (or with access to
+`end0.1`) can still reach `192.168.2.x`. This is not network-level
+isolation from m2mini itself; it only isolates other devices on the LAN.
+
+### Cutover procedure
+
+```bash
+# Review current state first
+sudo bash systemd/cutover-mgmt-vlan.sh --status
+
+# Run the cutover (under tmux or systemd-run --scope)
+sudo systemd-run --scope --unit=cutover bash systemd/cutover-mgmt-vlan.sh
+
+# After verification, save to flash
+sudo bash systemd/cutover-mgmt-vlan.sh --save
+
+# Update monitor baselines
+cp systemd/segmented/nogn-1.hcl systemd/nogn-1.hcl
+cp systemd/segmented/nogn-2.hcl systemd/nogn-2.hcl
+sudo systemd/install.sh
+```
+
+The cutover proceeds in phases, each verifiable before the next:
+1. **Phase 1** (m2mini only): Create `end0.1`, move management address,
+   test the asymmetric path. Fully rolled back on failure.
+2. **Phase 2** (switch writes): Create VLAN 10 on both switches. No
+   traffic change.
+3. **Phase 3** (PVID change): Move LAN to VLAN 10 on nogn-1. Gateway
+   tested; reverted on failure.
+4. **Phase 4** (tagged-only): Set VLAN 1 on port 1 to tagged-only.
+   Full verification and untagged-ARP test.
+5. **Phase 5** (persist): Make `end0.1` permanent in NetworkManager.
+
+The script can be re-run safely: it detects which phases are already done
+and resumes from the right point. It never saves to flash (use `--save`
+separately).
+
+### Recovery
+
+| Situation | Recovery |
+|-----------|----------|
+| Before `--save` | Power-cycle both switches (restores factory/pre-script state) |
+| After `--save` | Factory-reset button on each switch, then re-configure IPs at `192.168.2.3`/`.4` |
+| m2mini only | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` |
+| Full rollback | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` (reverses switch + m2mini) |
+
+### Monitor baselines
+
+The current baselines (`systemd/nogn-1.hcl`, `systemd/nogn-2.hcl`) match
+the factory/pre-cutover state. The segmented baselines are in
+`systemd/segmented/`. After the cutover and `--save`, copy them over the
+top-level files and re-run `sudo systemd/install.sh` to update the
+running services.
+
 ## History
 
 Both switches shipped with the factory IP `192.168.2.1` and identical
