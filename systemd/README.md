@@ -311,11 +311,11 @@ The device (glinet1, MAC `94:83:c4:f8:c2:5b`) gets a static lease at
 `10.13.20.101`. Port 6 carries VLAN 20 tagged to the router uplink
 (accept All so it passes both VLAN 10 untagged and VLAN 20 tagged).
 
-**Whether the isolated device can reach the switch management UI from
-VLAN 20 is UNTESTED.** It has a 10.13.20.x address, not 192.168.2.x, so
-it would need to set a 192.168.2.x address on its own interface first.
-If it did, the same untagged-access limitation from the segmentation
-section would apply.
+**The isolated device CAN reach nogn-1's management UI from VLAN 20**
+(tested 2026-12-31 from holocloak's opt1.20 with a temporary
+192.168.2.x address: nogn-1 HTTP 200; nogn-2 did not answer because
+VLAN 20 is not carried to nogn-2). The device would need to give itself
+a 192.168.2.x address first. The admin password is the protection.
 
 **Testing limits:** untagged management access was confirmed from m2mini
 on nogn-1 port 1 (spare `192.168.2.5` on `end0`: HTTP 200 from both
@@ -324,7 +324,8 @@ switches) and from m6mini on an ordinary access port (spare
 the untag-only change). Tagged VLAN 1 traffic from m6mini on that access
 port got no connection — it is not known whether by untag-only or by
 VLAN membership, since it was not tried before the change.
-Management reachability from VLAN 20 (port 7) has not been tested.
+Management from VLAN 20 (port 7) tested: nogn-1 reachable (HTTP 200),
+nogn-2 not (VLAN 20 not carried there).
 `--rollback` has never been run live. The updated `install.sh` address
 logic has not been run as root.
 
