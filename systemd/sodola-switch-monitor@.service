@@ -1,0 +1,48 @@
+[Unit]
+Description=Sodola switch monitor (%i)
+Documentation=https://github.com/EnigmaCurry/sodola-switch-monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sodola
+Group=sodola
+ExecStart=/usr/local/bin/sodola-switch-monitor supervise \
+    --dry-run \
+    --interval 60 \
+    --config /etc/sodola-switch-monitor/%i.hcl \
+    --state-file /run/sodola-switch-monitor/%i.json
+EnvironmentFile=/etc/sodola-switch-monitor/%i.env
+Restart=on-failure
+RestartSec=30
+
+RuntimeDirectory=sodola-switch-monitor
+RuntimeDirectoryMode=0755
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
