@@ -13,8 +13,8 @@ writes to the switch.
 
 | Instance | Address | MAC | Firmware | State |
 |----------|---------|-----|----------|-------|
-| `nogn-1` | `192.168.2.3` | `1c:2a:a3:1a:47:42` | V1.9 | Factory defaults (VLAN 1 only) |
-| `nogn-2` | `192.168.2.4` | `1c:2a:a3:1a:47:06` | V0.6 | Factory defaults (VLAN 1 only) |
+| `nogn-1` | `192.168.2.3` | `1c:2a:a3:1a:47:42` | V1.9 | Segmented (VLAN 1 mgmt tagged, VLAN 10 lan), saved |
+| `nogn-2` | `192.168.2.4` | `1c:2a:a3:1a:47:06` | V0.6 | Segmented (VLAN 1 mgmt tagged port 9, VLAN 10 lan), saved |
 
 Both are connected via port 9 (SFP+). They shipped with the same factory
 IP (`192.168.2.1`) and have been moved to their own addresses.
@@ -23,9 +23,8 @@ IP (`192.168.2.1`) and have been moved to their own addresses.
 there is unconfigured and must be given its own address before the service
 is enabled for it.
 
-**WARNING: factory password.** Both switches ship with `admin`/`admin`.
-Anyone on the management subnet can administer them until the password is
-changed through each switch's web UI (System > User Account).
+The admin passwords have been changed from the factory default on both
+switches (System > User Account in each switch's web UI).
 
 ## MAC identity guard
 
@@ -49,13 +48,22 @@ quirks appear, check which switch answered by its MAC in the state file.
 ## Prerequisites
 
 The management subnet (192.168.2.0/24) must be reachable on the interface
-connected to the switches. On m2mini, `end0` carries both the main DHCP
-address and the management address.
+connected to the switches. After segmentation, m2mini reaches the management
+subnet via `end0.1` (VLAN 1 sub-interface on `end0`). The main DHCP address
+stays on `end0` itself.
 
-### Make the management address permanent
+### Management address (segmented setup)
 
-Add a second static address to the existing NetworkManager connection
-(works alongside DHCP, survives reboot):
+After the cutover, `192.168.2.2/24` is on `end0.1` via the NetworkManager
+connection `end0-vlan1-mgmt` (created by `cutover-mgmt-vlan.sh`, persistent
+across reboot). `install.sh` detects this and verifies the address is there.
+
+Verify: `ip -4 addr show end0.1` should show 192.168.2.2.
+
+### Management address (factory/flat setup)
+
+Before the cutover, the management address is a second static address on the
+existing NetworkManager connection on `end0`:
 
 ```bash
 sudo nmcli connection modify "Wired connection 1" +ipv4.addresses 192.168.2.2/24
@@ -64,11 +72,7 @@ sudo nmcli connection up "Wired connection 1"
 
 Verify: `ip -4 addr show end0` should list both 10.13.14.20 and 192.168.2.2.
 
-To remove it later:
-```bash
-sudo nmcli connection modify "Wired connection 1" -ipv4.addresses 192.168.2.2/24
-sudo nmcli connection up "Wired connection 1"
-```
+`install.sh` adds this automatically when no VLAN connection is found.
 
 ## Install
 
@@ -89,8 +93,9 @@ The script:
 - Copies HCL configs and env files to `/etc/sodola-switch-monitor/`
   (existing env files that differ are left alone with a warning)
 - Installs the unit and per-instance IPAddressAllow drop-ins
-- Adds the management address `192.168.2.2/24` to `end0` via
-  NetworkManager if not already present (`nmcli device reapply`, no link bounce)
+- Ensures the management address `192.168.2.2/24` is reachable: on `end0.1`
+  if the VLAN connection exists (segmented), otherwise adds it to `end0`.
+  Removes a stale copy from `end0` after segmentation
 - Enables and starts both instances, then verifies they are active
 
 To remove everything: `sudo systemd/uninstall.sh` (leaves the `sodola`
@@ -154,9 +159,9 @@ jq . /run/sodola-switch-monitor/nogn-1.json
 jq . /run/sodola-switch-monitor/nogn-2.json
 ```
 
-Both should show `supervise: OK — 1 VLANs [1:]` every 60 seconds (factory
-defaults). Once a switch is configured with VLANs, update its HCL file and
-restart its instance.
+With the segmented baselines installed, both should show
+`supervise: OK — 2 VLANs [1:, 10:lan]` every 60 seconds. If still at
+factory baselines, they show `1 VLANs [1:]` instead.
 
 If the MAC identity guard detects the wrong switch or cannot verify, the
 journal logs a clear message and skips that interval.
@@ -229,10 +234,11 @@ A new switch on 192.168.2.0/24 needs:
 
 ## Management segmentation
 
-After the cutover (`cutover-mgmt-vlan.sh`), management traffic (VLAN 1)
-is separated from LAN traffic (VLAN 10) on both switches. Only m2mini's
-port (nogn-1 port 1) carries management, and only as tagged frames on
-the `end0.1` VLAN sub-interface.
+Both switches run the segmented layout (applied 2026-12-31, saved to
+flash). Management traffic (VLAN 1) is separated from LAN traffic
+(VLAN 10). Only m2mini's port (nogn-1 port 1) and the inter-switch trunk
+(port 9) carry management, as tagged frames. m2mini reaches management
+through its `end0.1` VLAN sub-interface.
 
 ### Target state
 
@@ -248,16 +254,28 @@ m2mini: `192.168.2.2/24` on `end0.1` (VLAN 1 on `end0`), persistent in
 NetworkManager as the `end0-vlan1-mgmt` connection. No `192.168.2.x` on
 `end0` itself.
 
-### Why port 1 carries management tagged
+### What the segmentation does and does not give
 
 Port 1 is the only port where m2mini is connected, so it must carry both
 LAN and management. LAN is untagged (PVID 10) for zero-configuration
-devices. Management is tagged so that devices on the LAN cannot reach
-the switches' web UIs — only a machine with a VLAN 1 sub-interface can.
+devices. Management is tagged (VLAN 1 on `end0.1`).
 
-**Limitation:** anything running as root on m2mini (or with access to
-`end0.1`) can still reach `192.168.2.x`. This is not network-level
-isolation from m2mini itself; it only isolates other devices on the LAN.
+**What it gives:** management and LAN traffic are separated at layer 2;
+m2mini reaches the switches only through its VLAN 1 sub-interface; a
+future management-VLAN-aware switch setting could restrict the web UI to
+VLAN 1 traffic only; and the layout is a base for further segmentation
+(work, IoT, etc.).
+
+**What it does not give:** the switch CPU listens in every VLAN. Both
+switches' web UIs (TCP 80) still answer untagged traffic from any device
+with a 192.168.2.x address on the LAN. The earlier test that appeared to
+show management isolated was an artefact of m2mini's `arp_ignore=1`
+while `192.168.2.2` was only on `end0.1` — m2mini would not answer the
+switch's ARP on `end0`, but the switch itself was reachable.
+
+**The admin password is the real protection.** Until the switches support
+a management-VLAN setting (if they do), anyone on the management subnet
+who knows the password can administer them from any VLAN.
 
 ### Cutover procedure
 
@@ -271,10 +289,8 @@ sudo systemd-run --scope --unit=cutover bash systemd/cutover-mgmt-vlan.sh
 # After verification, save to flash
 sudo bash systemd/cutover-mgmt-vlan.sh --save
 
-# Update monitor baselines
-cp systemd/segmented/nogn-1.hcl systemd/nogn-1.hcl
-cp systemd/segmented/nogn-2.hcl systemd/nogn-2.hcl
-sudo systemd/install.sh
+# Update monitor to segmented baselines
+sudo systemd/install.sh --baselines systemd/segmented
 ```
 
 The cutover proceeds in phases, each verifiable before the next:
@@ -300,25 +316,30 @@ are already done and resumes from the right point. It never saves to flash
 
 | Situation | Recovery |
 |-----------|----------|
-| Before `--save` | Power-cycle nogn-1; if nogn-2 also unreachable, power-cycle it too. Both return to factory VLANs (all ports untagged VLAN 1) at their saved IPs and passwords — the current port-9 tagging is unsaved too |
-| After `--save` | Factory-reset button on each switch, then re-configure IPs at `192.168.2.3`/`.4` |
+| Power cycle (segmentation saved) | Both switches return to the saved segmented state (VLAN 1 tagged, VLAN 10 lan) at their saved IPs and passwords. m2mini's `end0-vlan1-mgmt` connection comes up on boot — management works immediately |
+| Factory reset | Factory-reset button on each switch, then re-configure IPs at `192.168.2.3`/`.4` and re-run the cutover |
 | m2mini only | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` |
 | Full rollback | `sudo bash systemd/cutover-mgmt-vlan.sh --rollback` (reverses nogn-1 + m2mini; leaves VLAN 10; does not touch nogn-2) |
 
 ### Monitor baselines
 
-The current baselines (`systemd/nogn-1.hcl`, `systemd/nogn-2.hcl`) match
-the factory/pre-cutover state. The segmented baselines are in
-`systemd/segmented/`. After the cutover and `--save`, install the segmented
-baselines:
+The factory baselines (`systemd/nogn-1.hcl`, `systemd/nogn-2.hcl`) match
+the pre-cutover state. The segmented baselines are in
+`systemd/segmented/`. Both switches are currently running the segmented
+layout, saved to flash.
 
 ```bash
+# Install with segmented baselines (current state)
 sudo bash systemd/install.sh --baselines systemd/segmented
+
+# Or factory baselines (if rolled back)
+sudo bash systemd/install.sh
 ```
 
 `--baselines DIR` tells `install.sh` to take `nogn-1.hcl` and `nogn-2.hcl`
 from DIR instead of its own directory; everything else (binary, units, env
-files) is installed as before.
+files) is installed as before. `install.sh` cross-checks: it warns if the
+baselines are segmented but no VLAN connection exists, or vice versa.
 
 ## History
 
