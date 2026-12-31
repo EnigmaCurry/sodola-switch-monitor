@@ -27,14 +27,50 @@
     }
   ],
   "pvid": [
-    { "port": 1, "pvid": 10, "accepted_frame_type": "All" },
-    { "port": 2, "pvid": 10, "accepted_frame_type": "All" },
-    { "port": 3, "pvid": 10, "accepted_frame_type": "All" },
-    { "port": 4, "pvid": 10, "accepted_frame_type": "All" },
-    { "port": 5, "pvid": 10, "accepted_frame_type": "All" },
-    { "port": 6, "pvid": 10, "accepted_frame_type": "All" },
-    { "port": 7, "pvid": 10, "accepted_frame_type": "All" },
-    { "port": 8, "pvid": 10, "accepted_frame_type": "All" },
-    { "port": 9, "pvid": 1, "accepted_frame_type": "Tagged Only" }
+    {
+      "port": 1,
+      "pvid": 10,
+      "accepted_frame_type": "Untagged Only"
+    },
+    {
+      "port": 2,
+      "pvid": 10,
+      "accepted_frame_type": "Untagged Only"
+    },
+    {
+      "port": 3,
+      "pvid": 10,
+      "accepted_frame_type": "Untagged Only"
+    },
+    {
+      "port": 4,
+      "pvid": 10,
+      "accepted_frame_type": "Untagged Only"
+    },
+    {
+      "port": 5,
+      "pvid": 10,
+      "accepted_frame_type": "Untagged Only"
+    },
+    {
+      "port": 6,
+      "pvid": 10,
+      "accepted_frame_type": "Untagged Only"
+    },
+    {
+      "port": 7,
+      "pvid": 10,
+      "accepted_frame_type": "Untagged Only"
+    },
+    {
+      "port": 8,
+      "pvid": 10,
+      "accepted_frame_type": "Untagged Only"
+    },
+    {
+      "port": 9,
+      "pvid": 1,
+      "accepted_frame_type": "Tagged Only"
+    }
   ]
 }

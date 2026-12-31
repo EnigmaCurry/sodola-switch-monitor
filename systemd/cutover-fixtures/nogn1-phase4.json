@@ -1,0 +1,40 @@
+{
+  "info": {
+    "device_type": "SL-SWTGW218AS",
+    "mac_address": "1C:2A:A3:1A:47:42",
+    "ip_address": "192.168.2.3",
+    "netmask": "255.255.255.0",
+    "gateway": "192.168.2.254",
+    "firmware_version": "V1.9",
+    "firmware_date": "Jan 03 2024",
+    "hardware_version": "V1.1"
+  },
+  "stats": [],
+  "vlans": [
+    {
+      "vid": 1,
+      "name": "",
+      "member_ports": "1,9",
+      "tagged_ports": "1,9",
+      "untagged_ports": "-"
+    },
+    {
+      "vid": 10,
+      "name": "lan",
+      "member_ports": "1-9",
+      "tagged_ports": "9",
+      "untagged_ports": "1-8"
+    }
+  ],
+  "pvid": [
+    { "port": 1, "pvid": 10, "accepted_frame_type": "All" },
+    { "port": 2, "pvid": 10, "accepted_frame_type": "All" },
+    { "port": 3, "pvid": 10, "accepted_frame_type": "All" },
+    { "port": 4, "pvid": 10, "accepted_frame_type": "All" },
+    { "port": 5, "pvid": 10, "accepted_frame_type": "All" },
+    { "port": 6, "pvid": 10, "accepted_frame_type": "All" },
+    { "port": 7, "pvid": 10, "accepted_frame_type": "All" },
+    { "port": 8, "pvid": 10, "accepted_frame_type": "All" },
+    { "port": 9, "pvid": 1, "accepted_frame_type": "Tagged Only" }
+  ]
+}

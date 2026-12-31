@@ -24,7 +24,9 @@ LOG="/var/tmp/cutover-$(date +%Y%m%d-%H%M%S).log"
 # State-detection constants (jq signature and expected PVID strings)
 _JQ_SIG='([.vlans | sort_by(.vid)[] | "\(.vid):\(.member_ports):\(.tagged_ports):\(.untagged_ports)"] | join(";")) as $v | ([.pvid | sort_by(.port)[] | "\(.port):\(.pvid):\(.accepted_frame_type)"] | join(";")) as $p | "\($v)|\($p)"'
 _PV1="1:1:All;2:1:All;3:1:All;4:1:All;5:1:All;6:1:All;7:1:All;8:1:All;9:1:Tagged Only"
-_PVS="1:10:All;2:10:All;3:10:All;4:10:All;5:10:All;6:10:All;7:10:All;8:10:All;9:1:Tagged Only"
+_PVS_ALL="1:10:All;2:10:All;3:10:All;4:10:All;5:10:All;6:10:All;7:10:All;8:10:All;9:1:Tagged Only"
+_PVS1="1:10:All;2:10:Untagged Only;3:10:Untagged Only;4:10:Untagged Only;5:10:Untagged Only;6:10:Untagged Only;7:10:Untagged Only;8:10:Untagged Only;9:1:Tagged Only"
+_PVS2="1:10:Untagged Only;2:10:Untagged Only;3:10:Untagged Only;4:10:Untagged Only;5:10:Untagged Only;6:10:Untagged Only;7:10:Untagged Only;8:10:Untagged Only;9:1:Tagged Only"
 
 stage=init; switch_touched=false; MODE=cutover; YES=false
 for arg in "$@"; do
@@ -48,7 +50,7 @@ confirm() {
 power_cycle_msg() {
   printf '\n!!! %s !!!\n' "$1"
   printf '!!! Power-cycle nogn-1; if nogn-2 also unreachable, power-cycle it too !!!\n'
-  printf '!!! Both return to factory VLANs (all ports untagged VLAN 1) at their saved IPs and passwords !!!\n\n'
+  printf '!!! Both return to their saved state at their saved IPs and passwords !!!\n\n'
 }
 
 # --- Cleanup trap: state-aware rollback when exiting while asymmetric ---
@@ -92,8 +94,8 @@ cleanup() {
         printf 'Re-run: sudo bash %s\n' "$0"
       fi
       ;;
-    target)
-      info "nogn-1 is target — keeping m2mini tagged"
+    phase4|target)
+      info "nogn-1 is $cs — keeping m2mini tagged"
       ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
       ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
       if get_json "$NOGN1" "$NOGN1_MAC" >/dev/null 2>&1 \
@@ -141,8 +143,9 @@ state_of_nogn1() {
   case $sig in
     "1:1-9:9:1-8|$_PV1")                       echo factory ;;
     "1:1-9:9:1-8;10:1-9:9:1-8|$_PV1")          echo phase2 ;;
-    "1:1-9:9:1-8;10:1-9:9:1-8|$_PVS")          echo phase3 ;;
-    "1:1,9:1,9:-;10:1-9:9:1-8|$_PVS")          echo target ;;
+    "1:1-9:9:1-8;10:1-9:9:1-8|$_PVS_ALL")      echo phase3 ;;
+    "1:1,9:1,9:-;10:1-9:9:1-8|$_PVS_ALL")      echo phase4 ;;
+    "1:1,9:1,9:-;10:1-9:9:1-8|$_PVS1")         echo target ;;
     *)                                           echo unknown ;;
   esac
 }
@@ -151,8 +154,9 @@ state_of_nogn2() {
   sig=$(jq -r "$_JQ_SIG" <<< "$1") || { echo unknown; return; }
   case $sig in
     "1:1-9:9:1-8|$_PV1")                       echo factory ;;
-    "1:9:9:-;10:1-8:-:1-8|$_PVS")              echo pre ;;
-    "1:9:9:-;10:1-9:9:1-8|$_PVS")              echo target ;;
+    "1:9:9:-;10:1-8:-:1-8|$_PVS_ALL")          echo pre ;;
+    "1:9:9:-;10:1-9:9:1-8|$_PVS_ALL")          echo phase4 ;;
+    "1:9:9:-;10:1-9:9:1-8|$_PVS2")             echo target ;;
     *)                                           echo unknown ;;
   esac
 }
@@ -240,13 +244,13 @@ do_selftest() {
     else printf 'FAIL: %-40s exp=%s got=%s\n' "$n" "$exp" "$got"; ((++fail)); fi
   }
   for spec in nogn1-current:factory nogn1-phase2:phase2 nogn1-phase3:phase3 \
-              nogn1-target:target nogn1-bad-pvid:unknown; do
+              nogn1-phase4:phase4 nogn1-target:target nogn1-bad-pvid:unknown; do
     local f=${spec%%:*} exp=${spec##*:}
     if [[ ! -f $FIXTURE_DIR/$f.json ]]; then printf 'SKIP: %s (missing)\n' "$f"; continue; fi
     j=$(< "$FIXTURE_DIR/$f.json"); _chk "state_of_nogn1($f)" "$exp" "$(state_of_nogn1 "$j")"
   done
-  for spec in nogn2-pre:pre nogn2-factory:factory nogn2-target:target \
-              nogn2-bad-accept:unknown; do
+  for spec in nogn2-pre:pre nogn2-factory:factory nogn2-phase4:phase4 \
+              nogn2-target:target nogn2-bad-accept:unknown; do
     local f=${spec%%:*} exp=${spec##*:}
     if [[ ! -f $FIXTURE_DIR/$f.json ]]; then printf 'SKIP: %s (missing)\n' "$f"; continue; fi
     j=$(< "$FIXTURE_DIR/$f.json"); _chk "state_of_nogn2($f)" "$exp" "$(state_of_nogn2 "$j")"
@@ -302,6 +306,10 @@ do_rollback() {
   case $s in
     factory) info "Already factory-like" ;;
     target)
+      info "Reverting untag-only to All on nogn-1 ports 2-8"
+      garp; sw "http://$NOGN1" set-pvid --ports 2,3,4,5,6,7,8 --pvid 10 --accept all 2>/dev/null || true
+      ;&
+    phase4)
       info "VLAN 1 -> untagged on ports 1-8"
       garp; sw "http://$NOGN1" set-vlan 1 --ports U,U,U,U,U,U,U,U,T 2>/dev/null || true
       sleep 2
@@ -334,12 +342,13 @@ do_cutover() {
   info "nogn-1: $s1  nogn-2: $s2"
   [[ $s1 != unknown ]] || die "Cannot determine nogn-1 state"
   [[ $s2 != unknown ]] || die "Cannot determine nogn-2 state"
-  [[ $s2 == pre || $s2 == target ]] || die "nogn-2 must be pre or target (got $s2)"
+  [[ $s2 == pre || $s2 == phase4 || $s2 == target ]] \
+    || die "nogn-2 must be pre, phase4, or target (got $s2)"
 
-  if [[ $s1 == target ]]; then
-    # Already target — ensure m2mini is on tagged VLAN
+  if [[ $s1 == target || $s1 == phase4 ]]; then
+    # Already past Phase 4 — ensure m2mini is on tagged VLAN
     if ! grep -q "$MGMT" < <(ip -4 addr show dev "$VLAN_IFACE" 2>/dev/null); then
-      info "nogn-1 target, moving m2mini to $VLAN_IFACE"
+      info "nogn-1 $s1, moving m2mini to $VLAN_IFACE"
       setup_m2mini
     fi
     # Fix nogn-2 trunk if still pre
@@ -352,19 +361,9 @@ do_cutover() {
       sw "http://$NOGN2" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T \
         || die "set-vlan 10 on nogn-2 failed"
       j2=$("$gj" "$NOGN2" "$NOGN2_MAC"); s2=$(state_of_nogn2 "$j2")
-      [[ $s2 == target ]] || die "nogn-2 expected target, got $s2"
-      info "nogn-2 now target"
+      [[ $s2 == phase4 ]] || die "nogn-2 expected phase4, got $s2"
+      info "nogn-2 now phase4"
     fi
-    # Remove asymmetric helpers, test pure symmetric management on both
-    ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
-    ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
-    ip neigh flush dev "$VLAN_IFACE" 2>/dev/null || true
-    get_json "$NOGN1" "$NOGN1_MAC" >/dev/null \
-      || die "nogn-1 unreachable via symmetric tagged management"
-    get_json "$NOGN2" "$NOGN2_MAC" >/dev/null \
-      || die "nogn-2 unreachable via symmetric tagged management"
-    stage=finished
-    info "Symmetric tagged management confirmed for both switches"
   else
     printf '\nPlan: VLAN 1 tagged + VLAN 10 untagged on nogn-1.'
     if [[ $s2 == pre ]]; then printf ' VLAN 10 trunk on nogn-2 port 9.'; fi
@@ -396,8 +395,8 @@ do_cutover() {
       garp; sw "http://$NOGN2" set-vlan 10 --name lan --ports U,U,U,U,U,U,U,U,T \
         || die "set-vlan 10 on nogn-2 failed"
       j2=$(get_json_asym "$NOGN2" "$NOGN2_MAC"); s2=$(state_of_nogn2 "$j2")
-      [[ $s2 == target ]] || die "nogn-2 expected target, got $s2"
-      info "nogn-2 now target"
+      [[ $s2 == phase4 ]] || die "nogn-2 expected phase4, got $s2"
+      info "nogn-2 now phase4"
     fi
 
     # Phase 3: PVIDs to 10 on nogn-1 ports 1-8
@@ -433,32 +432,65 @@ do_cutover() {
       switch_touched=true
       garp; sw "http://$NOGN1" set-vlan 1 --ports T,X,X,X,X,X,X,X,T 2>/dev/null || true
       sleep 2
-      # Pure symmetric test: remove all asymmetric helpers first
-      ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
-      ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
-      ip neigh flush dev "$VLAN_IFACE" 2>/dev/null || true
-      if j1=$(get_json "$NOGN1" "$NOGN1_MAC" 2>/dev/null) \
-         && j2=$(get_json "$NOGN2" "$NOGN2_MAC" 2>/dev/null); then
-        stage=finished
-        s1=$(state_of_nogn1 "$j1"); s2=$(state_of_nogn2 "$j2")
-        if [[ $s1 != target ]]; then
-          local sig; sig=$(jq -r "$_JQ_SIG" <<< "$j1")
-          printf '\nWARNING: nogn-1 is %s (expected target)\nSignature: %s\n' "$s1" "$sig" >&2
-          exit 1
-        fi
-        if [[ $s2 != target ]]; then
-          local sig; sig=$(jq -r "$_JQ_SIG" <<< "$j2")
-          printf '\nWARNING: nogn-2 is %s (expected target)\nSignature: %s\n' "$s2" "$sig" >&2
-          exit 1
-        fi
-        info "Phase 4 OK — both switches at target, symmetric management confirmed"
-      else
-        warn "Symmetric management failed after VLAN 1 prune — restoring asymmetric helpers"
-        ip neigh replace "$NOGN1" lladdr "${NOGN1_MAC,,}" dev "$VLAN_IFACE" nud permanent
-        ip neigh replace "$NOGN2" lladdr "${NOGN2_MAC,,}" dev "$VLAN_IFACE" nud permanent
-        die "Phase 4: symmetric management not achieved"
+      if ! j1=$(get_json_asym "$NOGN1" "$NOGN1_MAC" 2>/dev/null); then
+        die "Phase 4: cannot reach nogn-1 after VLAN 1 prune"
       fi
+      s1=$(state_of_nogn1 "$j1")
+      [[ $s1 == phase4 ]] || die "Expected phase4, got $s1"
+      info "Phase 4 OK"
     fi
+  fi
+
+  # Phase 5: untag-only on access ports (port 1 on nogn-1 stays All: m2mini sends tagged VLAN 1)
+  if [[ $s1 == phase4 ]]; then
+    info "Phase 5: untag-only on nogn-1 ports 2-8"
+    switch_touched=true
+    garp 2>/dev/null || true
+    sw "http://$NOGN1" set-pvid --ports 2,3,4,5,6,7,8 --pvid 10 --accept untag-only \
+      || die "set-pvid untag-only on nogn-1 failed"
+    j1=$(get_json_asym "$NOGN1" "$NOGN1_MAC" 2>/dev/null) \
+      || die "Phase 5: cannot reach nogn-1 after untag-only"
+    s1=$(state_of_nogn1 "$j1")
+    [[ $s1 == target ]] || die "nogn-1 expected target after untag-only, got $s1"
+    info "nogn-1 now target"
+  fi
+  if [[ $s2 == phase4 ]]; then
+    info "Phase 5: untag-only on nogn-2 ports 1-8"
+    switch_touched=true
+    garp 2>/dev/null || true
+    sw "http://$NOGN2" set-pvid --ports 1,2,3,4,5,6,7,8 --pvid 10 --accept untag-only \
+      || die "set-pvid untag-only on nogn-2 failed"
+    j2=$(get_json_asym "$NOGN2" "$NOGN2_MAC" 2>/dev/null) \
+      || die "Phase 5: cannot reach nogn-2 after untag-only"
+    s2=$(state_of_nogn2 "$j2")
+    [[ $s2 == target ]] || die "nogn-2 expected target after untag-only, got $s2"
+    info "nogn-2 now target"
+  fi
+
+  # Symmetric management test: remove all asymmetric helpers
+  ip neigh del "$NOGN1" dev "$VLAN_IFACE" 2>/dev/null || true
+  ip neigh del "$NOGN2" dev "$VLAN_IFACE" 2>/dev/null || true
+  ip neigh flush dev "$VLAN_IFACE" 2>/dev/null || true
+  if j1=$(get_json "$NOGN1" "$NOGN1_MAC" 2>/dev/null) \
+     && j2=$(get_json "$NOGN2" "$NOGN2_MAC" 2>/dev/null); then
+    stage=finished
+    s1=$(state_of_nogn1 "$j1"); s2=$(state_of_nogn2 "$j2")
+    if [[ $s1 != target ]]; then
+      local sig; sig=$(jq -r "$_JQ_SIG" <<< "$j1")
+      printf '\nWARNING: nogn-1 is %s (expected target)\nSignature: %s\n' "$s1" "$sig" >&2
+      exit 1
+    fi
+    if [[ $s2 != target ]]; then
+      local sig; sig=$(jq -r "$_JQ_SIG" <<< "$j2")
+      printf '\nWARNING: nogn-2 is %s (expected target)\nSignature: %s\n' "$s2" "$sig" >&2
+      exit 1
+    fi
+    info "Symmetric tagged management confirmed for both switches"
+  else
+    warn "Symmetric management failed — restoring asymmetric helpers"
+    ip neigh replace "$NOGN1" lladdr "${NOGN1_MAC,,}" dev "$VLAN_IFACE" nud permanent
+    ip neigh replace "$NOGN2" lladdr "${NOGN2_MAC,,}" dev "$VLAN_IFACE" nud permanent
+    die "Symmetric management not achieved"
   fi
 
   # Final report
